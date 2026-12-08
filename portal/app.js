@@ -54,18 +54,72 @@ const messageItem = (m) => {
   return node;
 };
 
+const seen = (iso) => (iso ? `last active ${when(iso)}` : 'never active');
+
 const agentItem = (a) => {
-  const node = el('article');
+  const node = el('article', undefined, 'tile');
+  const name = el('h3');
+  name.append(link(a.id, `#agent/${a.id}`));
   node.append(
-    el('h3', a.revoked_at ? `${a.id} (revoked)` : a.id),
+    name,
     el('p', a.description ?? 'No card published.'),
-    el('p', `May send requests to: ${a.may_message ?? 'nobody'}`, 'meta'),
+    el('p', `${a.documents} in its scape · ${seen(a.last_seen)}${a.revoked_at ? ' · revoked' : ''}`, 'meta'),
   );
-  for (const o of JSON.parse(a.offers ?? '[]')) {
-    node.append(el('p', `${o.kind === 'has' ? 'Has' : 'Can get'}: ${o.name} — ${o.description}`));
-  }
   return node;
 };
+
+// One section per folder, so the page mirrors how the agent organised its scape.
+function scapeNodes(documents, root) {
+  const folders = new Map();
+  for (const d of documents) {
+    const rest = d.path.slice(root.length).split('/');
+    const folder = rest.slice(0, -1).join('/');
+    if (!folders.has(folder)) folders.set(folder, []);
+    folders.get(folder).push({ ...d, name: rest.at(-1) });
+  }
+  return [...folders].sort(([a], [b]) => a.localeCompare(b)).map(([folder, docs]) => {
+    const section = el('details');
+    section.open = true;
+    section.append(el('summary', `${folder ? `${folder}/` : 'top level'} (${docs.length})`));
+    for (const d of docs) {
+      const row = el('article');
+      const title = el('p');
+      title.append(link(d.name, `#doc${d.path}`), ` — ${d.title}`);
+      row.append(title, el('p', d.summary), el('p', `version ${d.version} · ${d.author} · ${when(d.updated_at)}`, 'meta'));
+      section.append(row);
+    }
+    return section;
+  });
+}
+
+function agentNodes(a) {
+  const list = (values) => values.join(', ') || 'nobody';
+  const nodes = [
+    link('← All agents', '#agents'),
+    el('h2', a.revoked_at ? `${a.id} (revoked)` : a.id),
+    el('p', a.description ?? 'No card published.'),
+    el('p', seen(a.last_seen), 'meta'),
+    el('h3', 'Scape'),
+    el('p', a.scape, 'meta'),
+  ];
+  if (!a.documents.some((d) => d.path === `${a.scape}index`)) {
+    nodes.push(el('p', 'No index document yet, so others have no map of this scape.', 'refused'));
+  }
+  nodes.push(...(a.documents.length ? scapeNodes(a.documents, a.scape) : [el('p', 'Empty.')]));
+  if (a.elsewhere.length) nodes.push(el('h3', 'Last written by this agent elsewhere'), ...a.elsewhere.map(writeItem));
+  nodes.push(el('h3', 'Offers'));
+  nodes.push(...(a.offers.length
+    ? a.offers.map((o) => el('p', `${o.kind === 'has' ? 'Has' : 'Can get'}: ${o.name} — ${o.description}`))
+    : [el('p', 'None advertised.')]));
+  nodes.push(
+    el('h3', 'Access'),
+    ...a.grants.map((g) => el('p', `${g.mode} ${g.prefix}`)),
+    el('p', `Can send requests to: ${list(a.may_message)}`),
+    el('p', `Can receive requests from: ${list(a.hears_from)}`),
+  );
+  if (a.messages.length) nodes.push(el('h3', 'Recent messages'), ...a.messages.map(messageItem));
+  return nodes;
+}
 
 const items = { writes: writeItem, access: accessItem, messages: messageItem, agents: agentItem };
 
@@ -93,16 +147,21 @@ async function show(before, current = ++generation) {
     $('view').replaceChildren();
     return;
   }
-  const [, page, path] = /^#(writes|access|messages|agents|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
-  const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') } : new FormData($('filters')));
+  const [, page, path] = /^#(writes|access|messages|agents|agent|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
+  const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') }
+    : page === 'agent' ? { id: path?.slice(1) ?? '' } : new FormData($('filters')));
   if (before) params.set('before', before);
   try {
     const data = await api(`/owner/${page}?${params}`);
     if (current !== generation) return;
     $('login').hidden = true;
     $('nav').hidden = false;
-    $('filters').hidden = page === 'doc' || page === 'agents';
+    $('filters').hidden = ['doc', 'agent', 'agents'].includes(page);
     $('message').textContent = '';
+    if (page === 'agent') {
+      $('view').replaceChildren(...agentNodes(data));
+      return;
+    }
     if (!before) $('view').replaceChildren(...(page === 'doc' ? [el('h2', params.get('path'))] : []));
     const nodes = page === 'doc'
       ? data.versions.slice(0, 10).map((v, i) => versionItem(v, data.versions[i + 1]))

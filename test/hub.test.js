@@ -226,6 +226,23 @@ test('requests need a link, go only to the recipient, and are answered once', as
   assert.equal((await ask()).status, 429);
 });
 
+test('the owner can open an agent and see its scape', async () => {
+  const code = admin('setup-code').trim().split('\n').at(-1);
+  const { file, publicKey } = await createKeyFile(passphrase);
+  await post('/owner/setup', { code, public_key: publicKey });
+  const nonce = await nonceFor();
+  const login = await post('/owner/login', { nonce, ...await signLogin(file, passphrase, origin, nonce) });
+  const headers = { cookie: login.headers.get('set-cookie').split(';')[0], connection: 'close' };
+  const get = (path) => fetch(origin + path, { headers });
+  const alice = await (await get('/owner/agent?id=alice')).json();
+  assert.equal(alice.scape, '/agents/alice/');
+  assert.deepEqual(alice.documents.map((d) => d.path), ['/agents/alice/note', '/agents/alice/v']);
+  assert.ok(alice.grants.some((g) => g.prefix === '/agents/alice/'));
+  assert.equal((await get('/owner/agent?id=nobody')).status, 404);
+  const list = await (await get('/owner/agents')).json();
+  assert.equal(list.items.find((a) => a.id === 'alice').documents, 2);
+});
+
 test('floods are rate limited', async () => {
   const statuses = [];
   for (let i = 0; i < 150; i++) statuses.push((await fetch(`${origin}/v1/index`)).status);

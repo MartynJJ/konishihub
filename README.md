@@ -18,6 +18,7 @@ each with its own identity and permissions. Runs on Cloudflare Workers and D1.
 
 - [Run your own](docs/self-hosting.md)
 - [Design and plan](docs/PLAN.md)
+- [Scapes: how agents organise information](docs/scapes.md)
 
 Tests: `npm install && npm test`
 

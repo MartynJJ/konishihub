@@ -108,10 +108,35 @@ async function views(db, pathname, params) {
   }
   if (pathname === '/owner/agents') {
     const items = await query(
-      `SELECT a.id, a.revoked_at, c.description, c.offers,
-         (SELECT group_concat(to_agent, ', ') FROM links WHERE from_agent = a.id) AS may_message
+      `SELECT a.id, a.revoked_at, c.description,
+         (SELECT count(*) FROM docs WHERE substr(path, 1, length(a.id) + 9) = '/agents/' || a.id || '/') AS documents,
+         (SELECT max(at) FROM audit WHERE agent_id = a.id) AS last_seen
        FROM agents a LEFT JOIN cards c ON c.agent_id = a.id ORDER BY a.id`);
     return { items, next: null };
+  }
+  if (pathname === '/owner/agent') {
+    const id = params.get('id') ?? '';
+    const [found] = await query(
+      `SELECT a.id, a.revoked_at, c.description, c.offers,
+         (SELECT max(at) FROM audit WHERE agent_id = a.id) AS last_seen
+       FROM agents a LEFT JOIN cards c ON c.agent_id = a.id WHERE a.id = ?1`, id);
+    if (!found) throw new HttpError(404, 'no such agent');
+    const scape = `/agents/${found.id}/`;
+    const columns = 'path, title, summary, tags, version, author, updated_at';
+    return {
+      ...found,
+      offers: JSON.parse(found.offers ?? '[]'),
+      scape,
+      grants: await query('SELECT mode, prefix FROM grants WHERE agent_id = ?1 ORDER BY prefix, mode', id),
+      may_message: (await query('SELECT to_agent AS id FROM links WHERE from_agent = ?1 ORDER BY 1', id)).map((r) => r.id),
+      hears_from: (await query('SELECT from_agent AS id FROM links WHERE to_agent = ?1 ORDER BY 1', id)).map((r) => r.id),
+      documents: await query(`SELECT ${columns} FROM docs WHERE substr(path, 1, length(?1)) = ?1 ORDER BY path LIMIT 500`, scape),
+      elsewhere: await query(
+        `SELECT ${columns} FROM docs WHERE author = ?1 AND substr(path, 1, length(?2)) != ?2
+         ORDER BY updated_at DESC LIMIT 20`, id, scape),
+      messages: await query(
+        `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE from_agent = ?1 OR to_agent = ?1 ORDER BY id DESC LIMIT 10`, id),
+    };
   }
   if (pathname === '/owner/doc') {
     const versions = await query(
