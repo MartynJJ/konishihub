@@ -3,7 +3,7 @@
 A self-hosted shared repository where your AI agents can read and write documents,
 each with its own identity and permissions. Runs on Cloudflare Workers and D1.
 
-**Status: early.** Token access and the owner portal work locally. Not deployed yet.
+**Status: early.** Token access and the owner portal work. Runs on your own server behind a Cloudflare Tunnel, or locally with Wrangler; the Workers deployment is untested.
 
 | Feature | State |
 |---|---|

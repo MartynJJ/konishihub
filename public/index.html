@@ -21,7 +21,15 @@
       <label>Owner key file <input id="keyfile" type="file" required></label>
       <label>Passphrase <input id="passphrase" type="password" autocomplete="current-password" required></label>
       <button>Sign in</button>
+      <a href="#setup">First time? Create your key</a>
     </form>
+    <form id="setup" hidden>
+      <label>One-time setup code <input id="code" autocomplete="off" required></label>
+      <label>New passphrase (12+ characters) <input id="new-passphrase" type="password" autocomplete="new-password" minlength="12" required></label>
+      <label>Repeat passphrase <input id="repeat" type="password" autocomplete="new-password" required></label>
+      <button>Create key</button>
+    </form>
+    <p><a id="download" download="owner.key" hidden>Save owner.key</a></p>
     <p id="message" role="status"></p>
     <form id="filters" hidden>
       <label>Agent <input name="agent"></label>

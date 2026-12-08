@@ -146,7 +146,7 @@ export default {
         : respond({ error: 'internal error' }, 500);
     }
     // Log all agent requests, and owner login attempts. Owner browsing is not logged.
-    const level = url.pathname.startsWith('/v1/') ? 'token' : url.pathname === '/owner/login' ? 'owner' : null;
+    const level = url.pathname.startsWith('/v1/') ? 'token' : ['/owner/login', '/owner/setup'].includes(url.pathname) ? 'owner' : null;
     if (level && response.status !== 429) {
       await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status) VALUES (?1, ?2, ?3, ?4, ?5)')
         .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status)

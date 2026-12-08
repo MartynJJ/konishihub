@@ -2,8 +2,8 @@
 body { max-width: 60rem; margin: 0 auto; padding: 1rem; }
 header, nav, #filters { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
 header { justify-content: space-between; }
-#login { display: grid; gap: 1rem; max-width: 22rem; }
-#login label { display: grid; gap: .25rem; }
+#login, #setup { display: grid; gap: 1rem; max-width: 22rem; }
+#login label, #setup label { display: grid; gap: .25rem; }
 [hidden] { display: none !important; }
 article { border-top: 1px solid #8886; padding: .75rem 0; overflow-wrap: anywhere; }
 article p { margin: .25rem 0; }

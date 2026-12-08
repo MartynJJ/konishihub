@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { diffLines } from '../portal/diff.js';
-import { signLogin } from '../portal/keyfile.js';
+import { createKeyFile, signLogin } from '../portal/keyfile.js';
 
 // End to end: a real local Worker and database, set up with the real admin commands.
 const state = mkdtempSync(join(tmpdir(), 'hub-test-'));
@@ -16,12 +16,19 @@ const port = 8799;
 const tokens = {};
 let server;
 
+// HUB_RUNTIME=node runs the same tests against the self-hosted server.
+const node = process.env.HUB_RUNTIME === 'node';
+if (node) env.HUB_DB = join(state, 'hub.db');
+
 const wrangler = (...args) => execFileSync('npx', ['wrangler', ...args, ...config], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 const admin = (...args) => execFileSync('node', ['scripts/admin.mjs', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-const sql = (command) => JSON.parse(wrangler('d1', 'execute', 'DB', '--local', '--persist-to', state, '--json', '--command', command))[0].results;
+const sql = (command) => node
+  ? JSON.parse(execFileSync('node', ['-e', `const {DatabaseSync}=require('node:sqlite');process.stdout.write(JSON.stringify(new DatabaseSync(process.argv[1]).prepare(process.argv[2]).all()))`, env.HUB_DB, command], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+  : JSON.parse(wrangler('d1', 'execute', 'DB', '--local', '--persist-to', state, '--json', '--command', command))[0].results;
 
 before(async () => {
-  wrangler('d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', state);
+  if (node) execFileSync('npm', ['run', 'build'], { stdio: 'pipe' });
+  else wrangler('d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', state);
   for (const a of ['alice', 'bob', 'gone']) {
     admin('add-agent', a);
     for (const m of ['read', 'write']) tokens[`${a}-${m}`] = admin('token', a, m).trim().split('\n').at(-1);
@@ -30,7 +37,9 @@ before(async () => {
   sql("UPDATE tokens SET expires_at = '2000-01-01T00:00:00.000Z' WHERE rowid = (SELECT max(rowid) FROM tokens)");
   admin('revoke', 'gone');
 
-  server = spawn('npx', ['wrangler', 'dev', '--port', String(port), '--persist-to', state, ...config], { env, stdio: 'ignore', detached: true });
+  server = node
+    ? spawn('node', ['server/index.js'], { env: { ...env, HUB_PORT: String(port), HUB_ORIGIN: `http://127.0.0.1:${port}` }, stdio: 'ignore', detached: true })
+    : spawn('npx', ['wrangler', 'dev', '--port', String(port), '--persist-to', state, ...config], { env, stdio: 'ignore', detached: true });
   for (let i = 0; i < 60; i++) {
     try {
       if ((await fetch(`http://127.0.0.1:${port}/llms.txt`)).ok) return;
@@ -159,6 +168,17 @@ test('portal page is served with a strict content policy', async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-security-policy'), /script-src 'self'/);
   assert.equal((await fetch(`${origin}/app.js`)).status, 200);
+});
+
+test('a setup code registers one browser-made key, once', async () => {
+  const code = admin('setup-code').trim().split('\n').at(-1);
+  const { file, publicKey } = await createKeyFile(passphrase);
+  assert.equal((await post('/owner/setup', { code: 'wrong', public_key: publicKey })).status, 401);
+  assert.equal((await post('/owner/setup', { code, public_key: 'AAAA' })).status, 400);
+  assert.equal((await post('/owner/setup', { code, public_key: publicKey })).status, 200);
+  assert.equal((await post('/owner/setup', { code, public_key: publicKey })).status, 401);
+  const nonce = await nonceFor();
+  assert.equal((await post('/owner/login', { nonce, ...await signLogin(file, passphrase, origin, nonce) })).status, 200);
 });
 
 test('floods are rate limited', async () => {

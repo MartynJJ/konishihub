@@ -1,6 +1,6 @@
 // Everything agents wrote is untrusted: it only ever reaches the page as text.
 import { diffLines } from './diff.js';
-import { signLogin } from './keyfile.js';
+import { createKeyFile, signLogin } from './keyfile.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, text, className) => {
@@ -38,7 +38,7 @@ const accessItem = (a) => {
   const node = el('article');
   node.append(
     el('p', `${a.status} ${a.action} ${a.path ?? ''}`, a.status >= 400 ? 'refused' : ''),
-    el('p', `${a.agent_id ?? (a.level === 'owner' ? 'owner login' : 'unknown caller')} · ${a.level} · ${when(a.at)}`, 'meta'),
+    el('p', `${a.agent_id ?? (a.level === 'owner' ? 'owner sign-in or setup' : 'unknown caller')} · ${a.level} · ${when(a.at)}`, 'meta'),
   );
   return node;
 };
@@ -61,6 +61,12 @@ function versionItem(version, previous) {
 let generation = 0;
 
 async function show(before, current = ++generation) {
+  $('setup').hidden = location.hash !== '#setup';
+  if (location.hash === '#setup') {
+    $('login').hidden = $('nav').hidden = $('filters').hidden = true;
+    $('view').replaceChildren();
+    return;
+  }
   const [, page, path] = /^#(writes|access|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
   const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') } : new FormData($('filters')));
   if (before) params.set('before', before);
@@ -103,6 +109,27 @@ $('login').onsubmit = async (event) => {
     $('message').textContent = error.message;
   }
 };
+$('setup').onsubmit = async (event) => {
+  event.preventDefault();
+  const passphrase = $('new-passphrase').value;
+  if (passphrase !== $('repeat').value) {
+    $('message').textContent = 'The passphrases differ.';
+    return;
+  }
+  $('message').textContent = 'Creating your key…';
+  try {
+    const { file, publicKey } = await createKeyFile(passphrase);
+    await api('/owner/setup', { method: 'POST', body: JSON.stringify({ code: $('code').value, public_key: publicKey }) });
+    $('download').href = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/octet-stream' }));
+    $('download').hidden = false;
+    $('setup').reset();
+    $('setup').hidden = true;
+    $('message').textContent = 'Key created. Save the file below and keep a backup, then sign in with it.';
+  } catch (error) {
+    $('message').textContent = error.message;
+  }
+};
+$('download').onclick = () => setTimeout(() => { $('download').hidden = true; location.hash = '#writes'; }, 500);
 $('logout').onclick = async () => {
   try {
     await api('/owner/logout', { method: 'POST' });

@@ -12,11 +12,13 @@ const USAGE = `usage: npm run admin -- <command> [--remote]
   grant <id> <read|write> <path>      allow a path; end with / for a subtree
   ungrant <id> <read|write> <path>
   revoke <id>                         disable an agent and all its tokens
+  setup-code                          one-time code to make your key in the browser
   owner-key [file=owner.key]          make your portal key; replaces any earlier one`;
 
 const remote = process.argv.includes('--remote');
 const [command, ...args] = process.argv.slice(2).filter((a) => a !== '--remote');
 
+// With HUB_DB set, commands go to the self-hosted server's database file.
 // Values are placed into SQL text, so each one must match a strict pattern.
 const check = (value, pattern, name) => {
   if (!pattern.test(value ?? '')) {
@@ -35,7 +37,13 @@ const target = remote ? ['--remote'] : ['--local', ...state];
 
 const config = process.env.HUB_CONFIG ? ['--config', process.env.HUB_CONFIG] : [];
 
-const run = (sql) => execFileSync(
+const run = async (sql) => {
+  if (process.env.HUB_DB) {
+    const { openDatabase } = await import('../server/db.js');
+    openDatabase(process.env.HUB_DB).exec(sql);
+  } else runWrangler(sql);
+};
+const runWrangler = (sql) => execFileSync(
   'npx',
   ['wrangler', 'd1', 'execute', 'DB', ...target, '--command', sql, ...config],
   { stdio: ['ignore', 'ignore', 'inherit'] },
@@ -52,7 +60,13 @@ async function askHidden(question) {
   return answer;
 }
 
-if (command === 'owner-key') {
+if (command === 'setup-code') {
+  const code = randomBytes(18).toString('base64url');
+  const hash = createHash('sha256').update(code).digest('hex');
+  const expires = new Date(Date.now() + 30 * 60000).toISOString();
+  await run(`DELETE FROM setup_codes; INSERT INTO setup_codes VALUES ('${hash}', '${expires}')`);
+  console.log(`one-time code, valid 30 minutes. Open <your hub>/#setup and enter:\n${code}`);
+} else if (command === 'owner-key') {
   const path = args[0] ?? 'owner.key';
   if (existsSync(path)) {
     console.error(`${path} already exists; choose another name`);
@@ -73,11 +87,11 @@ if (command === 'owner-key') {
   const { file, publicKey } = await createKeyFile(passphrase);
   writeFileSync(path, JSON.stringify(file), { mode: 0o600, flag: 'wx' });
   // publicKey is base64 that this process just generated.
-  run(`DELETE FROM sessions; DELETE FROM owner_keys; INSERT INTO owner_keys (public_key) VALUES ('${publicKey}')`);
+  await run(`DELETE FROM sessions; DELETE FROM owner_keys; INSERT INTO owner_keys (public_key) VALUES ('${publicKey}')`);
   console.log(`wrote ${path}. Back it up; the hub keeps only the public half.`);
 } else if (command === 'add-agent') {
   const a = id();
-  run(`INSERT INTO agents (id) VALUES ('${a}');
+  await run(`INSERT INTO agents (id) VALUES ('${a}');
     INSERT INTO grants VALUES ('${a}','read','/agents/${a}/'), ('${a}','write','/agents/${a}/')`);
   console.log(`added ${a}`);
 } else if (command === 'token') {
@@ -87,17 +101,17 @@ if (command === 'owner-key') {
   const hash = createHash('sha256').update(token).digest('hex');
   const expires = new Date(Date.now() + days * 86400000).toISOString();
   // INSERT ... SELECT fails loudly on an unknown agent because agent_id would be NULL.
-  run(`INSERT INTO tokens (hash, agent_id, mode, expires_at)
+  await run(`INSERT INTO tokens (hash, agent_id, mode, expires_at)
     VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${m}', '${expires}')`);
   console.log(`${m} token for ${a}, expires ${expires}. Shown once:\n${token}`);
 } else if (command === 'grant') {
-  run(`INSERT OR IGNORE INTO grants VALUES ('${id()}','${mode()}','${prefix()}')`);
+  await run(`INSERT OR IGNORE INTO grants VALUES ('${id()}','${mode()}','${prefix()}')`);
   console.log('granted');
 } else if (command === 'ungrant') {
-  run(`DELETE FROM grants WHERE agent_id='${id()}' AND mode='${mode()}' AND prefix='${prefix()}'`);
+  await run(`DELETE FROM grants WHERE agent_id='${id()}' AND mode='${mode()}' AND prefix='${prefix()}'`);
   console.log('removed');
 } else if (command === 'revoke') {
-  run(`UPDATE agents SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = '${id()}'`);
+  await run(`UPDATE agents SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = '${id()}'`);
   console.log('revoked');
 } else {
   console.error(USAGE);

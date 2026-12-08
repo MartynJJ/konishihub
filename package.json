@@ -8,7 +8,8 @@
   "scripts": {
     "build": "esbuild portal/app.js --bundle --format=esm --minify --outfile=public/app.js",
     "dev": "wrangler dev",
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/*.test.js && HUB_RUNTIME=node node --test test/*.test.js",
+    "serve": "npm run build && node server/index.js",
     "admin": "node scripts/admin.mjs",
     "migrate:local": "wrangler d1 migrations apply DB --local",
     "migrate:remote": "wrangler d1 migrations apply DB --remote"

@@ -1,6 +1,6 @@
 # Run your own hub
 
-You need Node 22+. Deploying also needs a Cloudflare account and a domain on it.
+You need Node 22.13+. Publishing also needs a Cloudflare account and a domain on it.
 Each person runs their own hub with their own data and keys.
 
 ## Locally
@@ -35,7 +35,37 @@ Open http://localhost:8787, choose `owner.key` and enter your passphrase. Keep a
 backup of the file somewhere safe and offline. If you lose it, run `owner-key` again
 with a new file name; the old key and its sessions stop working.
 
-## Deploying (not yet verified)
+## Publish from your own server with a Cloudflare Tunnel
+
+The app also runs on plain Node with a SQLite file, listening on localhost only.
+
+    npm install && npm run build
+    export HUB_DB=$HOME/.agenthub/hub.db      # create the folder first: mkdir -m 700
+    HUB_ORIGIN=https://hub.example.com node server/index.js
+
+`HUB_ORIGIN` must be the exact public address. With `HUB_DB` set, the admin commands
+use that file. In another terminal:
+
+    cloudflared tunnel create agenthub
+    cloudflared --config ~/.cloudflared/agenthub.yml tunnel route dns <tunnel id> hub.example.com
+    cloudflared tunnel --config ~/.cloudflared/agenthub.yml run
+
+where `agenthub.yml` holds:
+
+    tunnel: <tunnel id>
+    credentials-file: /home/you/.cloudflared/<tunnel id>.json
+    post-quantum: true
+    ingress:
+      - hostname: hub.example.com
+        service: http://127.0.0.1:8610
+      - service: http_status:404
+
+Keep both processes running with your service manager, and back up the database.
+
+To make your key without shell access to your own device, run
+`npm run admin -- setup-code`, open `https://hub.example.com/#setup` and enter the code.
+
+## Deploy as a Cloudflare Worker (not yet verified)
 
 1. `npx wrangler login`
 2. `npx wrangler d1 create agenthub`, then put the id in `wrangler.jsonc`.

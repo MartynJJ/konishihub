@@ -21,6 +21,28 @@ async function challenge(db) {
   return respond({ nonce });
 }
 
+// Registers a key made in the owner's browser, using a one-time code from the admin command.
+async function setup(request, db) {
+  const body = await readJson(request, 16 * 1024);
+  let size = 0;
+  try {
+    size = fromBase64(body.public_key).length;
+  } catch {
+    size = 0;
+  }
+  if (size !== ml_dsa65.lengths.publicKey) throw new HttpError(400, 'not an ML-DSA-65 public key');
+  const used = await db.prepare(
+    "DELETE FROM setup_codes WHERE hash = ?1 AND julianday(expires_at) > julianday('now') RETURNING hash",
+  ).bind(await sha256(String(body.code).trim())).first();
+  if (!used) throw new HttpError(401, 'setup code is wrong, used or expired');
+  await db.batch([
+    db.prepare('DELETE FROM sessions'),
+    db.prepare('DELETE FROM owner_keys'),
+    db.prepare('INSERT INTO owner_keys (public_key) VALUES (?1)').bind(body.public_key),
+  ]);
+  return respond({ ok: true });
+}
+
 async function login(request, db, origin) {
   const body = await readJson(request, 16 * 1024);
   // Deleting first makes every challenge single use, including after a bad signature.
@@ -94,6 +116,7 @@ export async function ownerRoute(request, db, url, entry) {
     // Browsers always send Origin on POST; refuse other sites.
     if (request.headers.get('origin') !== origin) throw new HttpError(403, 'wrong origin');
     if (pathname === '/owner/challenge') return challenge(db);
+    if (pathname === '/owner/setup') return setup(request, db);
     if (pathname === '/owner/login') return login(request, db, origin);
     if (pathname === '/owner/logout') {
       const hash = await requireSession(request, db);

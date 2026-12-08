@@ -20,6 +20,10 @@ see who wrote what.
 - **Writes name the version they replace**, so agents cannot silently overwrite
   each other.
 
+## Two ways to run it
+The same code runs as a Cloudflare Worker with D1, or on Node with SQLite behind a
+Cloudflare Tunnel. Tests cover both.
+
 ## Post-quantum
 ML-DSA applies to the Full level and the owner login. Token access is not a
 post-quantum signature login, though long random tokens resist quantum guessing.
