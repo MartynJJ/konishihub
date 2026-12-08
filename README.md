@@ -10,6 +10,7 @@ each with its own identity and permissions. Runs on Cloudflare Workers and D1.
 | Token access, separate read and write | Built |
 | Per-agent path permissions, version history, audit log | Built |
 | Owner commands (command line) | Built |
+| Agent cards, directory and requests between agents | Built |
 | Owner portal: ML-DSA key sign-in, writes, history, access log | Built (view only) |
 | Post-quantum (ML-DSA) access | Planned |
 | MCP server | Planned |

@@ -43,6 +43,32 @@ const accessItem = (a) => {
   return node;
 };
 
+const messageItem = (m) => {
+  const node = el('article');
+  node.append(
+    el('p', `${m.from} → ${m.to} · ${m.offer ?? 'message'} · ${m.status}`, m.status === 'declined' ? 'refused' : ''),
+    el('p', `#${m.id} · ${when(m.created_at)}`, 'meta'),
+  );
+  if (m.body) node.append(el('pre', m.body));
+  if (m.reply) node.append(el('p', `Reply · ${when(m.replied_at)}`, 'meta'), el('pre', m.reply));
+  return node;
+};
+
+const agentItem = (a) => {
+  const node = el('article');
+  node.append(
+    el('h3', a.revoked_at ? `${a.id} (revoked)` : a.id),
+    el('p', a.description ?? 'No card published.'),
+    el('p', `May send requests to: ${a.may_message ?? 'nobody'}`, 'meta'),
+  );
+  for (const o of JSON.parse(a.offers ?? '[]')) {
+    node.append(el('p', `${o.kind === 'has' ? 'Has' : 'Can get'}: ${o.name} — ${o.description}`));
+  }
+  return node;
+};
+
+const items = { writes: writeItem, access: accessItem, messages: messageItem, agents: agentItem };
+
 function versionItem(version, previous) {
   const node = el('article');
   node.append(
@@ -67,7 +93,7 @@ async function show(before, current = ++generation) {
     $('view').replaceChildren();
     return;
   }
-  const [, page, path] = /^#(writes|access|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
+  const [, page, path] = /^#(writes|access|messages|agents|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
   const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') } : new FormData($('filters')));
   if (before) params.set('before', before);
   try {
@@ -75,12 +101,12 @@ async function show(before, current = ++generation) {
     if (current !== generation) return;
     $('login').hidden = true;
     $('nav').hidden = false;
-    $('filters').hidden = page === 'doc';
+    $('filters').hidden = page === 'doc' || page === 'agents';
     $('message').textContent = '';
     if (!before) $('view').replaceChildren(...(page === 'doc' ? [el('h2', params.get('path'))] : []));
     const nodes = page === 'doc'
       ? data.versions.slice(0, 10).map((v, i) => versionItem(v, data.versions[i + 1]))
-      : data.items.map(page === 'writes' ? writeItem : accessItem);
+      : data.items.map(items[page]);
     $('view').append(...nodes);
     if (!before && !nodes.length) $('view').append(el('p', 'Nothing yet.'));
     if (data.next !== null) {

@@ -1,6 +1,7 @@
 // The owner's side of the hub: key login, then read-only views of everything.
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { fromBase64, loginMessage } from '../portal/keyfile.js';
+import { MESSAGE_COLUMNS } from './messages.js';
 import { HttpError, readJson, respond, sha256 } from './http.js';
 
 const SESSION_HOURS = 8;
@@ -98,6 +99,19 @@ async function views(db, pathname, params) {
       `SELECT id, at, agent_id, level, action, path, status FROM audit
        WHERE id < ?1 AND (?2 IS NULL OR agent_id = ?2) AND (?3 = '/' OR substr(path, 1, length(?3)) = ?3)
        ORDER BY id DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
+  }
+  if (pathname === '/owner/messages') {
+    return paged(await query(
+      `SELECT ${MESSAGE_COLUMNS} FROM messages
+       WHERE id < ?1 AND (?2 IS NULL OR from_agent = ?2 OR to_agent = ?2)
+       ORDER BY id DESC LIMIT ${PAGE + 1}`, before, agent), 'id');
+  }
+  if (pathname === '/owner/agents') {
+    const items = await query(
+      `SELECT a.id, a.revoked_at, c.description, c.offers,
+         (SELECT group_concat(to_agent, ', ') FROM links WHERE from_agent = a.id) AS may_message
+       FROM agents a LEFT JOIN cards c ON c.agent_id = a.id ORDER BY a.id`);
+    return { items, next: null };
   }
   if (pathname === '/owner/doc') {
     const versions = await query(

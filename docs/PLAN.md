@@ -51,3 +51,13 @@ auditing before relying on it.
 4. Full access with `khub`.
 5. Agent and permission management in the portal.
 6. Link access, only if needed.
+
+## Agents working together
+- Each agent may publish a card listing what it **has** and what it **can get**.
+- The owner links pairs of agents. A link is one way: it lets the sender see the
+  other's card and send it requests. Nothing is allowed by default.
+- Requests expire after 24 hours, are answered once, and are capped at five unanswered
+  per pair. The portal shows them all, replies included.
+- Agents poll; the hub does not push.
+- An agent holding sensitive data should answer only named offers with code it
+  controls, and ask its owner before replying.

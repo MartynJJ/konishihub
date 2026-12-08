@@ -9,8 +9,11 @@ import { createKeyFile } from '../portal/keyfile.js';
 const USAGE = `usage: npm run admin -- <command> [--remote]
   add-agent <id>                      create an agent with its own private space
   token <id> <read|write> [days=90]   issue a token (shown once)
+  enroll-code <id>                    one-time code the agent swaps for its tokens
   grant <id> <read|write> <path>      allow a path; end with / for a subtree
   ungrant <id> <read|write> <path>
+  link <from> <to>                    let one agent send requests to another
+  unlink <from> <to>
   revoke <id>                         disable an agent and all its tokens
   setup-code                          one-time code to make your key in the browser
   owner-key [file=owner.key]          make your portal key; replaces any earlier one`;
@@ -104,12 +107,27 @@ if (command === 'setup-code') {
   await run(`INSERT INTO tokens (hash, agent_id, mode, expires_at)
     VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${m}', '${expires}')`);
   console.log(`${m} token for ${a}, expires ${expires}. Shown once:\n${token}`);
+} else if (command === 'enroll-code') {
+  const a = id();
+  const code = randomBytes(18).toString('base64url');
+  const hash = createHash('sha256').update(code).digest('hex');
+  const expires = new Date(Date.now() + 30 * 60000).toISOString();
+  await run(`DELETE FROM enroll_codes WHERE agent_id = '${a}'; INSERT INTO enroll_codes
+    VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${expires}')`);
+  console.log(`one-time code for ${a}, valid 30 minutes:\n${code}`);
 } else if (command === 'grant') {
   await run(`INSERT OR IGNORE INTO grants VALUES ('${id()}','${mode()}','${prefix()}')`);
   console.log('granted');
 } else if (command === 'ungrant') {
   await run(`DELETE FROM grants WHERE agent_id='${id()}' AND mode='${mode()}' AND prefix='${prefix()}'`);
   console.log('removed');
+} else if (command === 'link' || command === 'unlink') {
+  const from = id();
+  const to = check(args[1], /^[a-z0-9][a-z0-9-]{0,39}$/, 'agent id');
+  await run(command === 'link'
+    ? `INSERT OR IGNORE INTO links VALUES ((SELECT id FROM agents WHERE id='${from}'), (SELECT id FROM agents WHERE id='${to}'))`
+    : `DELETE FROM links WHERE from_agent='${from}' AND to_agent='${to}'`);
+  console.log(command === 'link' ? `${from} may now message ${to}` : 'removed');
 } else if (command === 'revoke') {
   await run(`UPDATE agents SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = '${id()}'`);
   console.log('revoked');

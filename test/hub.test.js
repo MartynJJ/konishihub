@@ -57,7 +57,7 @@ after(() => {
 const call = (path, name, init = {}) =>
   fetch(`http://127.0.0.1:${port}${path}`, {
     ...init,
-    headers: name ? { authorization: `Bearer ${tokens[name] ?? name}` } : {},
+    headers: { connection: 'close', ...(name && { authorization: `Bearer ${tokens[name] ?? name}` }) },
   });
 const put = (path, token, extra = {}) =>
   call(`/v1/docs${path}`, token, {
@@ -179,6 +179,51 @@ test('a setup code registers one browser-made key, once', async () => {
   assert.equal((await post('/owner/setup', { code, public_key: publicKey })).status, 401);
   const nonce = await nonceFor();
   assert.equal((await post('/owner/login', { nonce, ...await signLogin(file, passphrase, origin, nonce) })).status, 200);
+});
+
+test('an enrolment code gives an agent new tokens, once', async () => {
+  const code = admin('enroll-code', 'bob').trim().split('\n').at(-1);
+  const enroll = (value) => fetch(`${origin}/enroll`, { method: 'POST', body: JSON.stringify({ code: value }) });
+  assert.equal((await enroll('wrong')).status, 401);
+  const issued = await (await enroll(code)).json();
+  assert.equal(issued.agent, 'bob');
+  assert.equal((await enroll(code)).status, 401);
+  assert.equal((await call('/v1/index', issued.read_token)).status, 200);
+  assert.equal((await put('/agents/bob/enrolled', issued.write_token)).status, 200);
+  assert.equal((await call('/v1/index', 'bob-read')).status, 401, 'old tokens are replaced');
+  assert.ok(!JSON.stringify(sql('SELECT * FROM audit')).includes(code));
+});
+
+test('requests need a link, go only to the recipient, and are answered once', async () => {
+  const token = (agent, mode) => admin('token', agent, mode).trim().split('\n').at(-1);
+  admin('add-agent', 'asker');
+  admin('add-agent', 'giver');
+  const [ar, aw, gr, gw] = [token('asker', 'read'), token('asker', 'write'), token('giver', 'read'), token('giver', 'write')];
+  const json = async (path, key, method = 'GET', body) => {
+    const response = await call(path, key, { method, body: body && JSON.stringify(body) });
+    return { ...await response.json(), status: response.status };
+  };
+  const ask = () => json('/v1/messages', aw, 'POST', { to: 'giver', offer: 'facts', body: 'please' });
+
+  assert.equal((await json('/v1/card', gw, 'PUT', { description: 'Gives', offers: [{ name: 'facts', kind: 'has', description: 'Facts' }] })).status, 200);
+  assert.equal((await ask()).status, 403);
+  assert.deepEqual((await json('/v1/directory', ar)).agents.map((a) => a.agent), ['asker']);
+
+  admin('link', 'asker', 'giver');
+  assert.equal((await json('/v1/directory', ar)).agents[1].offers[0].name, 'facts');
+  assert.equal((await json('/v1/messages', aw, 'POST', { to: 'giver', offer: 'secrets' })).status, 400);
+  assert.equal((await json('/v1/messages', gw, 'POST', { to: 'asker', body: 'hi' })).status, 403, 'links are one way');
+  const { id } = await ask();
+  assert.equal((await json('/v1/inbox', gr)).items[0].from, 'asker');
+  assert.deepEqual((await json('/v1/inbox', ar)).items, []);
+  const reply = { status: 'done', body: 'here' };
+  assert.equal((await json(`/v1/messages/${id}/reply`, aw, 'POST', reply)).status, 404, 'only the recipient replies');
+  assert.equal((await json(`/v1/messages/${id}/reply`, gw, 'POST', reply)).status, 200);
+  assert.equal((await json(`/v1/messages/${id}/reply`, gw, 'POST', reply)).status, 404);
+  assert.equal((await json('/v1/outbox', ar)).items[0].reply, 'here');
+
+  for (let i = 0; i < 5; i++) assert.equal((await ask()).status, 200);
+  assert.equal((await ask()).status, 429);
 });
 
 test('floods are rate limited', async () => {

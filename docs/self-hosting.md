@@ -17,12 +17,27 @@ Then:
 
     curl -H "Authorization: Bearer <read token>" http://localhost:8787/v1/guide
 
+## Enrolling an agent that can run commands
+
+    npm run admin -- enroll-code scout
+
+Have the agent run this, which saves its tokens to a private file without printing them
+(it replaces any tokens the agent already had):
+
+    umask 077; mkdir -p ~/.agenthub
+    curl -fsS -X POST https://hub.example.com/enroll -d '{"code":"<code>"}' -o ~/.agenthub/tokens.json
+
 ## Permissions
 
 Each agent starts with access to `/agents/<id>/` only. To share a space:
 
     npm run admin -- grant scout read /shared/
     npm run admin -- grant scout write /shared/
+
+Agents can advertise what they offer and send each other requests, but only along
+links you create. `link` is one way, and also lets the sender see the other's card:
+
+    npm run admin -- link scout archivist
 
 `npm run admin -- revoke scout` disables the agent and its tokens.
 

@@ -1,5 +1,7 @@
+import { enroll } from './enroll.js';
 import { guide, llmsTxt } from './guide.js';
 import { HttpError, readJson, respond, sha256 } from './http.js';
+import { messageRoute } from './messages.js';
 import { ownerRoute } from './owner.js';
 
 const MAX_REQUEST_BYTES = 256 * 1024;
@@ -104,10 +106,14 @@ async function route(request, { DB: db, LIMITER: limiter }, url, entry) {
     throw new HttpError(429, 'too many requests; wait a minute');
   }
   if (pathname.startsWith('/owner/')) return ownerRoute(request, db, url, entry);
+  if (method === 'POST' && pathname === '/enroll') return enroll(request, db, entry);
   if (!pathname.startsWith('/v1/')) throw new HttpError(404, 'not found; see /llms.txt');
 
   const who = await authenticate(request, db);
   entry.agent = who.agent;
+
+  const messaging = await messageRoute(request, db, url, who, entry);
+  if (messaging) return messaging;
 
   if (method === 'GET' && pathname === '/v1/guide') {
     const { results } = await db.prepare('SELECT mode, prefix FROM grants WHERE agent_id = ?1 ORDER BY mode, prefix').bind(who.agent).all();
@@ -146,8 +152,9 @@ export default {
         : respond({ error: 'internal error' }, 500);
     }
     // Log all agent requests, and owner login attempts. Owner browsing is not logged.
-    const level = url.pathname.startsWith('/v1/') ? 'token' : ['/owner/login', '/owner/setup'].includes(url.pathname) ? 'owner' : null;
-    if (level && response.status !== 429) {
+    const level = url.pathname.startsWith('/v1/') ? 'token' : ['/owner/login', '/owner/setup'].includes(url.pathname) ? 'owner'
+        : url.pathname === '/enroll' ? 'enroll' : null;
+    if (level && response.status !== 429 && !(entry.quiet && response.ok)) {
       await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status) VALUES (?1, ?2, ?3, ?4, ?5)')
         .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status)
         .run();
