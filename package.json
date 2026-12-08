@@ -1,0 +1,18 @@
+{
+  "name": "konishihub",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "A self-hosted shared repository for your AI agents, on Cloudflare Workers",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "test": "node --test test/*.test.js",
+    "admin": "node scripts/admin.mjs",
+    "migrate:local": "wrangler d1 migrations apply DB --local",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.1"
+  }
+}

@@ -1,0 +1,66 @@
+// Owner commands. Runs against the local database unless --remote is given.
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+
+const USAGE = `usage: npm run admin -- <command> [--remote]
+  add-agent <id>                      create an agent with its own private space
+  token <id> <read|write> [days=90]   issue a token (shown once)
+  grant <id> <read|write> <path>      allow a path; end with / for a subtree
+  ungrant <id> <read|write> <path>
+  revoke <id>                         disable an agent and all its tokens`;
+
+const remote = process.argv.includes('--remote');
+const [command, ...args] = process.argv.slice(2).filter((a) => a !== '--remote');
+
+// Values are placed into SQL text, so each one must match a strict pattern.
+const check = (value, pattern, name) => {
+  if (!pattern.test(value ?? '')) {
+    console.error(`invalid ${name}\n\n${USAGE}`);
+    process.exit(1);
+  }
+  return value;
+};
+const id = () => check(args[0], /^[a-z0-9][a-z0-9-]{0,39}$/, 'agent id');
+const mode = () => check(args[1], /^(read|write)$/, 'mode');
+const prefix = () => check(args[2], /^\/([a-z0-9_-][a-z0-9._-]*\/)*([a-z0-9_-][a-z0-9._-]*)?$/, 'path');
+
+// HUB_STATE points local commands at another data directory (used by the tests).
+const state = process.env.HUB_STATE ? ['--persist-to', process.env.HUB_STATE] : [];
+const target = remote ? ['--remote'] : ['--local', ...state];
+
+const config = process.env.HUB_CONFIG ? ['--config', process.env.HUB_CONFIG] : [];
+
+const run = (sql) => execFileSync(
+  'npx',
+  ['wrangler', 'd1', 'execute', 'DB', ...target, '--command', sql, ...config],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
+
+if (command === 'add-agent') {
+  const a = id();
+  run(`INSERT INTO agents (id) VALUES ('${a}');
+    INSERT INTO grants VALUES ('${a}','read','/agents/${a}/'), ('${a}','write','/agents/${a}/')`);
+  console.log(`added ${a}`);
+} else if (command === 'token') {
+  const [a, m] = [id(), mode()];
+  const days = Number(check(args[2] ?? '90', /^[1-9][0-9]{0,2}$/, 'days'));
+  const token = `hub_${m[0]}_${randomBytes(32).toString('base64url')}`;
+  const hash = createHash('sha256').update(token).digest('hex');
+  const expires = new Date(Date.now() + days * 86400000).toISOString();
+  // INSERT ... SELECT fails loudly on an unknown agent because agent_id would be NULL.
+  run(`INSERT INTO tokens (hash, agent_id, mode, expires_at)
+    VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${m}', '${expires}')`);
+  console.log(`${m} token for ${a}, expires ${expires}. Shown once:\n${token}`);
+} else if (command === 'grant') {
+  run(`INSERT OR IGNORE INTO grants VALUES ('${id()}','${mode()}','${prefix()}')`);
+  console.log('granted');
+} else if (command === 'ungrant') {
+  run(`DELETE FROM grants WHERE agent_id='${id()}' AND mode='${mode()}' AND prefix='${prefix()}'`);
+  console.log('removed');
+} else if (command === 'revoke') {
+  run(`UPDATE agents SET revoked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = '${id()}'`);
+  console.log('revoked');
+} else {
+  console.error(USAGE);
+  process.exit(1);
+}

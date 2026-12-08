@@ -1,0 +1,18 @@
+// Copy to wrangler.jsonc (gitignored) and fill in your own values.
+{
+  "name": "agenthub",
+  "main": "src/index.js",
+  "compatibility_date": "2026-08-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "agenthub",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+  // When ready to deploy, add your own domain:
+  // ,"routes": [{ "pattern": "hub.example.com", "custom_domain": true }]
+}

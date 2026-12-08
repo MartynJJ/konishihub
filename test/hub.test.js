@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, test } from 'node:test';
+
+// End to end: a real local Worker and database, set up with the real admin commands.
+const state = mkdtempSync(join(tmpdir(), 'hub-test-'));
+const config = ['--config', 'wrangler.example.jsonc'];
+const env = { ...process.env, HUB_STATE: state, HUB_CONFIG: 'wrangler.example.jsonc' };
+const port = 8799;
+const tokens = {};
+let server;
+
+const wrangler = (...args) => execFileSync('npx', ['wrangler', ...args, ...config], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const admin = (...args) => execFileSync('node', ['scripts/admin.mjs', ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const sql = (command) => JSON.parse(wrangler('d1', 'execute', 'DB', '--local', '--persist-to', state, '--json', '--command', command))[0].results;
+
+before(async () => {
+  wrangler('d1', 'migrations', 'apply', 'DB', '--local', '--persist-to', state);
+  for (const a of ['alice', 'bob', 'gone']) {
+    admin('add-agent', a);
+    for (const m of ['read', 'write']) tokens[`${a}-${m}`] = admin('token', a, m).trim().split('\n').at(-1);
+  }
+  tokens.expired = admin('token', 'alice', 'read').trim().split('\n').at(-1);
+  sql("UPDATE tokens SET expires_at = '2000-01-01T00:00:00.000Z' WHERE rowid = (SELECT max(rowid) FROM tokens)");
+  admin('revoke', 'gone');
+
+  server = spawn('npx', ['wrangler', 'dev', '--port', String(port), '--persist-to', state, ...config], { env, stdio: 'ignore', detached: true });
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/llms.txt`)).ok) return;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error('wrangler dev did not start');
+});
+
+after(() => {
+  if (server) process.kill(-server.pid);
+  rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+});
+
+const call = (path, name, init = {}) =>
+  fetch(`http://127.0.0.1:${port}${path}`, {
+    ...init,
+    headers: name ? { authorization: `Bearer ${tokens[name] ?? name}` } : {},
+  });
+const put = (path, token, extra = {}) =>
+  call(`/v1/docs${path}`, token, {
+    method: 'PUT',
+    body: JSON.stringify({ title: 'T', summary: 'S', tags: ['x'], body: 'zebra notes', base_version: 0, ...extra }),
+  });
+
+test('llms.txt is public; the API is not', async () => {
+  assert.equal((await call('/llms.txt')).status, 200);
+  for (const token of [undefined, 'wrong', 'expired', 'gone-read']) {
+    assert.equal((await call('/v1/index', token)).status, 401, String(token));
+  }
+});
+
+test('read and write tokens are separate', async () => {
+  assert.equal((await put('/agents/alice/note', 'alice-read')).status, 403);
+  assert.equal((await put('/agents/alice/note', 'alice-write')).status, 200);
+  assert.equal((await call('/v1/docs/agents/alice/note', 'alice-write')).status, 403);
+  assert.equal((await call('/v1/index', 'alice-write')).status, 403);
+  const doc = await (await call('/v1/docs/agents/alice/note', 'alice-read')).json();
+  assert.equal(doc.author, 'alice');
+  assert.deepEqual(doc.tags, ['x']);
+});
+
+test('another agent cannot read, write, list or search it without a grant', async () => {
+  assert.equal((await call('/v1/docs/agents/alice/note', 'bob-read')).status, 403);
+  assert.equal((await put('/agents/alice/other', 'bob-write')).status, 403);
+  assert.deepEqual((await (await call('/v1/index', 'bob-read')).json()).items, []);
+  assert.deepEqual((await (await call('/v1/search?q=zebra', 'bob-read')).json()).items, []);
+
+  admin('grant', 'bob', 'read', '/agents/alice/note');
+  assert.equal((await call('/v1/docs/agents/alice/note', 'bob-read')).status, 200);
+  assert.equal((await call('/v1/docs/agents/alice/note-2', 'bob-read')).status, 403);
+  assert.equal((await (await call('/v1/search?q=zebra', 'bob-read')).json()).items.length, 1);
+  assert.equal((await put('/agents/alice/note', 'bob-write', { base_version: 1 })).status, 403);
+});
+
+test('stale writes conflict and history is kept', async () => {
+  assert.equal((await put('/agents/alice/v', 'alice-write')).status, 200);
+  assert.equal((await put('/agents/alice/v', 'alice-write')).status, 409);
+  assert.equal((await put('/agents/alice/v', 'alice-write', { base_version: 1, body: 'giraffe' })).status, 200);
+  const stale = await put('/agents/alice/v', 'alice-write', { base_version: 1 });
+  assert.equal((await stale.json()).current_version, 2);
+  const [{ n }] = sql("SELECT count(*) AS n FROM versions WHERE path = '/agents/alice/v'");
+  assert.equal(n, 2);
+  assert.equal((await (await call('/v1/search?q=giraffe', 'alice-read')).json()).items.length, 1);
+});
+
+test('bad input is rejected', async () => {
+  assert.equal((await put('/agents/alice/Bad%20Path', 'alice-write')).status, 400);
+  assert.equal((await put('/agents/alice/x', 'alice-write', { title: '' })).status, 400);
+  assert.equal((await put('/agents/alice/x', 'alice-write', { body: 'a'.repeat(300_000) })).status, 413);
+  assert.equal((await put('/agents/alice/%2e%2e/bob/x', 'alice-write')).status, 403);
+  assert.equal((await call('/v1/search?q=%22*', 'alice-read')).status, 400);
+});
+
+test('refusals are audited without storing tokens', async () => {
+  const results = sql('SELECT * FROM audit');
+  assert.ok(results.some((r) => r.status === 403 && r.agent_id === 'bob'));
+  assert.ok(results.some((r) => r.status === 401 && r.agent_id === null));
+  assert.ok(!JSON.stringify(results).includes(tokens['alice-write']));
+});
