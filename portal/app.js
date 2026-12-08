@@ -30,7 +30,8 @@ const writeItem = (w) => {
   const node = el('article');
   const title = el('p');
   title.append(link(w.path, `#doc${w.path}`), ` — ${w.title}`);
-  node.append(title, el('p', w.summary), el('p', `${w.author} · version ${w.version} · ${when(w.updated_at)}`, 'meta'));
+  node.append(title, el('p', w.summary), el('p', `${w.holder ?? w.author} · version ${w.version} · ${when(w.updated_at)}`, 'meta'));
+  title.prepend(icon(w.author));
   return node;
 };
 
@@ -38,7 +39,7 @@ const accessItem = (a) => {
   const node = el('article');
   node.append(
     el('p', `${a.status} ${a.action} ${a.path ?? ''}`, a.status >= 400 ? 'refused' : ''),
-    el('p', `${a.agent_id ?? (a.level === 'owner' ? 'owner sign-in or setup' : 'unknown caller')} · ${a.level} · ${when(a.at)}`, 'meta'),
+    el('p', `${a.holder ?? a.agent_id ?? (a.level === 'owner' ? 'owner sign-in or setup' : 'unknown caller')} · ${a.level} · ${when(a.at)}`, 'meta'),
   );
   return node;
 };
@@ -46,20 +47,28 @@ const accessItem = (a) => {
 const messageItem = (m) => {
   const node = el('article');
   node.append(
-    el('p', `${m.from} → ${m.to} · ${m.offer ?? 'message'} · ${m.status}`, m.status === 'declined' ? 'refused' : ''),
+    el('p', `${m.from_holder ?? m.from} → ${m.to} · ${m.offer ?? 'message'} · ${m.status}`, m.status === 'declined' ? 'refused' : ''),
     el('p', `#${m.id} · ${when(m.created_at)}`, 'meta'),
   );
   if (m.body) node.append(el('pre', m.body));
-  if (m.reply) node.append(el('p', `Reply · ${when(m.replied_at)}`, 'meta'), el('pre', m.reply));
+  if (m.reply) node.append(el('p', `Reply by ${m.reply_holder ?? m.to} · ${when(m.replied_at)}`, 'meta'), el('pre', m.reply));
   return node;
 };
+
+const icons = new Map();
+// Shown only as an image, where scripts and external links in an SVG do not run.
+function icon(agent) {
+  const svg = icons.get(agent);
+  if (!svg || svg.length > 8192) return '';
+  return Object.assign(el('img', undefined, 'icon'), { src: `data:image/svg+xml,${encodeURIComponent(svg)}`, alt: '' });
+}
 
 const seen = (iso) => (iso ? `last active ${when(iso)}` : 'never active');
 
 const agentItem = (a) => {
   const node = el('article', undefined, 'tile');
   const name = el('h3');
-  name.append(link(a.id, `#agent/${a.id}`));
+  name.append(icon(a.id), link(a.id, `#agent/${a.id}`));
   node.append(
     name,
     el('p', a.description ?? 'No card published.'),
@@ -85,7 +94,7 @@ function scapeNodes(documents, root) {
       const row = el('article');
       const title = el('p');
       title.append(link(d.name, `#doc${d.path}`), ` — ${d.title}`);
-      row.append(title, el('p', d.summary), el('p', `version ${d.version} · ${d.author} · ${when(d.updated_at)}`, 'meta'));
+      row.append(title, el('p', d.summary), el('p', `version ${d.version} · ${d.holder ?? d.author} · ${when(d.updated_at)}`, 'meta'));
       section.append(row);
     }
     return section;
@@ -94,11 +103,15 @@ function scapeNodes(documents, root) {
 
 function agentNodes(a) {
   const list = (values) => values.join(', ') || 'nobody';
+  const heading = el('h2', a.revoked_at ? `${a.id} (revoked)` : a.id);
+  heading.prepend(icon(a.id));
   const nodes = [
     link('← All agents', '#agents'),
-    el('h2', a.revoked_at ? `${a.id} (revoked)` : a.id),
+    heading,
     el('p', a.description ?? 'No card published.'),
     el('p', seen(a.last_seen), 'meta'),
+    el('h3', 'Seats'),
+    ...a.seats.map((s) => el('p', `${a.id}/${s.seat}.${s.number}${s.messaging ? '' : ' (documents only)'} · ${seen(s.last_seen)}`)),
     el('h3', 'Scape'),
     el('p', a.scape, 'meta'),
   ];
@@ -127,7 +140,7 @@ function versionItem(version, previous) {
   const node = el('article');
   node.append(
     el('h3', `Version ${version.version}: ${version.title}`),
-    el('p', `${version.author} · ${when(version.updated_at)} · tags: ${JSON.parse(version.tags).join(', ')}`, 'meta'),
+    el('p', `${version.holder ?? version.author} · ${when(version.updated_at)} · tags: ${JSON.parse(version.tags).join(', ')}`, 'meta'),
     el('p', version.summary),
   );
   const pre = el('pre');
@@ -152,7 +165,8 @@ async function show(before, current = ++generation) {
     : page === 'agent' ? { id: path?.slice(1) ?? '' } : new FormData($('filters')));
   if (before) params.set('before', before);
   try {
-    const data = await api(`/owner/${page}?${params}`);
+    const [data, agents] = await Promise.all([api(`/owner/${page}?${params}`), api('/owner/agents')]);
+    for (const a of agents.items) icons.set(a.id, a.icon);
     if (current !== generation) return;
     $('login').hidden = true;
     $('nav').hidden = false;

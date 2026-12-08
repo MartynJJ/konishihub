@@ -16,7 +16,10 @@ async function authenticate(request, db) {
   const match = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '');
   if (!match) throw new HttpError(401, 'missing bearer token');
   const row = await db.prepare(
-    `SELECT t.agent_id AS agent, t.mode FROM tokens t JOIN agents a ON a.id = t.agent_id
+    `SELECT t.agent_id AS agent, t.mode, t.agent_id || '/' || t.seat || '.' || t.number AS holder,
+       COALESCE(s.messaging, 1) AS messaging
+     FROM tokens t JOIN agents a ON a.id = t.agent_id
+     LEFT JOIN seats s ON s.agent_id = t.agent_id AND s.seat = t.seat
      WHERE t.hash = ?1 AND t.revoked_at IS NULL AND a.revoked_at IS NULL
        AND julianday(t.expires_at) > julianday('now')`,
   ).bind(await sha256(match[1])).first();
@@ -40,7 +43,7 @@ const page = (rows) => ({
   next: rows.length > PAGE ? rows[PAGE - 1].path : null,
 });
 
-const COLUMNS = 'd.path, d.title, d.summary, d.tags, d.version, d.author, d.updated_at';
+const COLUMNS = 'd.path, d.title, d.summary, d.tags, d.version, d.author, d.holder, d.updated_at';
 
 async function list(db, who, params) {
   const under = params.get('path') ?? '/';
@@ -75,18 +78,18 @@ function validate(doc) {
 
 async function write(db, who, path, request) {
   const doc = validate(await readJson(request, MAX_REQUEST_BYTES));
-  const values = [path, doc.title, doc.summary, JSON.stringify(doc.tags), doc.body, who.agent];
+  const values = [path, doc.title, doc.summary, JSON.stringify(doc.tags), doc.body, who.agent, who.holder];
   const now = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
   const statement = doc.base_version === 0
     ? db.prepare(
-      `INSERT INTO docs (path, title, summary, tags, body, author, version, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ${now})
+      `INSERT INTO docs (path, title, summary, tags, body, author, holder, version, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ${now})
        ON CONFLICT (path) DO NOTHING RETURNING version`,
     ).bind(...values)
     : db.prepare(
-      `UPDATE docs SET title = ?2, summary = ?3, tags = ?4, body = ?5, author = ?6,
+      `UPDATE docs SET title = ?2, summary = ?3, tags = ?4, body = ?5, author = ?6, holder = ?7,
          version = version + 1, updated_at = ${now}
-       WHERE path = ?1 AND version = ?7 RETURNING version`,
+       WHERE path = ?1 AND version = ?8 RETURNING version`,
     ).bind(...values, doc.base_version);
   const saved = await statement.first();
   if (!saved) {
@@ -111,13 +114,14 @@ async function route(request, { DB: db, LIMITER: limiter }, url, entry) {
 
   const who = await authenticate(request, db);
   entry.agent = who.agent;
+  entry.holder = who.holder;
 
   const messaging = await messageRoute(request, db, url, who, entry);
   if (messaging) return messaging;
 
   if (method === 'GET' && pathname === '/v1/guide') {
     const { results } = await db.prepare('SELECT mode, prefix FROM grants WHERE agent_id = ?1 ORDER BY mode, prefix').bind(who.agent).all();
-    return respond(guide(origin, who.agent, who.mode, results), 200, 'text/markdown');
+    return respond(guide(origin, who, results), 200, 'text/markdown');
   }
   if (method === 'GET' && (pathname === '/v1/index' || pathname === '/v1/search')) {
     requireMode(who, 'read');
@@ -155,8 +159,8 @@ export default {
     const level = url.pathname.startsWith('/v1/') ? 'token' : ['/owner/login', '/owner/setup'].includes(url.pathname) ? 'owner'
         : url.pathname === '/enroll' ? 'enroll' : null;
     if (level && response.status !== 429 && !(entry.quiet && response.ok)) {
-      await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status) VALUES (?1, ?2, ?3, ?4, ?5)')
-        .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status)
+      await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status, holder) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
+        .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status, entry.holder ?? null)
         .run();
     }
     return response;

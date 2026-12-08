@@ -243,6 +243,28 @@ test('the owner can open an agent and see its scape', async () => {
   assert.equal(list.items.find((a) => a.id === 'alice').documents, 2);
 });
 
+test('seats are numbered, replaced independently, and can be limited to documents', async () => {
+  admin('add-agent', 'house');
+  const join = async (...args) => {
+    const code = admin('enroll-code', 'house', ...args).trim().split('\n').at(-1);
+    return (await fetch(`${origin}/enroll`, { method: 'POST', headers: { connection: 'close' }, body: JSON.stringify({ code }) })).json();
+  };
+  const bot = await join('bot');
+  const keeper = await join('keeper', '--docs-only');
+  assert.deepEqual([bot.holder, keeper.holder], ['house/bot.1', 'house/keeper.1']);
+  assert.equal((await put('/agents/house/index', keeper.write_token)).status, 200);
+  assert.equal((await call('/v1/inbox', keeper.read_token)).status, 403);
+  assert.equal((await call('/v1/messages/1/reply', keeper.write_token, { method: 'POST', body: '{"status":"done"}' })).status, 403);
+  assert.equal((await call('/v1/inbox', bot.read_token)).status, 200);
+
+  const successor = await join('keeper', '--docs-only');
+  assert.equal(successor.holder, 'house/keeper.2');
+  assert.equal((await call('/v1/index', keeper.read_token)).status, 401);
+  assert.equal((await call('/v1/index', bot.read_token)).status, 200);
+  const doc = await (await call('/v1/docs/agents/house/index', successor.read_token)).json();
+  assert.equal(doc.holder, 'house/keeper.1', 'the successor inherits, and authorship stays');
+});
+
 test('floods are rate limited', async () => {
   const statuses = [];
   for (let i = 0; i < 150; i++) statuses.push((await fetch(`${origin}/v1/index`)).status);

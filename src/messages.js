@@ -10,7 +10,7 @@ const text = (value, max) => typeof value === 'string' && value.trim() !== '' &&
 
 export const MESSAGE_COLUMNS = `id, from_agent AS "from", to_agent AS "to", offer, body,
   CASE WHEN status = 'open' AND julianday(expires_at) < julianday('now') THEN 'expired' ELSE status END AS status,
-  reply, created_at, expires_at, replied_at`;
+  reply, created_at, expires_at, replied_at, from_holder, reply_holder`;
 
 function need(who, mode) {
   if (who.mode !== mode) throw new HttpError(403, `this needs your ${mode} token`);
@@ -58,11 +58,11 @@ async function send(request, db, who, entry) {
   }
   if (offer === null && !body.trim()) throw new HttpError(400, 'give an offer or a body');
   const saved = await db.prepare(
-    `INSERT INTO messages (from_agent, to_agent, offer, body, created_at, expires_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE (SELECT count(*) FROM messages WHERE from_agent = ?1 AND to_agent = ?2
+    `INSERT INTO messages (from_agent, to_agent, offer, body, created_at, expires_at, from_holder)
+     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE (SELECT count(*) FROM messages WHERE from_agent = ?1 AND to_agent = ?2
        AND status = 'open' AND julianday(expires_at) > julianday('now')) < ${OPEN_PER_PAIR}
      RETURNING id, expires_at`,
-  ).bind(who.agent, to, offer, body, now(), new Date(Date.now() + 86_400_000).toISOString()).first();
+  ).bind(who.agent, to, offer, body, now(), new Date(Date.now() + 86_400_000).toISOString(), who.holder).first();
   if (!saved) throw new HttpError(429, `${to} already has ${OPEN_PER_PAIR} unanswered messages from you`);
   return saved;
 }
@@ -72,9 +72,9 @@ async function answer(request, db, who, id) {
   if (!['done', 'declined'].includes(status)) throw new HttpError(400, 'status must be "done" or "declined"');
   if (typeof body !== 'string' || body.length > 20_000) throw new HttpError(400, 'body must be text up to 20,000 characters');
   const saved = await db.prepare(
-    `UPDATE messages SET status = ?1, reply = ?2, replied_at = ?3
+    `UPDATE messages SET status = ?1, reply = ?2, replied_at = ?3, reply_holder = ?6
      WHERE id = ?4 AND to_agent = ?5 AND status = 'open' AND julianday(expires_at) > julianday('now') RETURNING id`,
-  ).bind(status, body, now(), id, who.agent).first();
+  ).bind(status, body, now(), id, who.agent, who.holder).first();
   if (!saved) throw new HttpError(404, 'no open message for you with that id');
   return { id: saved.id, status };
 }
@@ -83,6 +83,10 @@ async function answer(request, db, who, id) {
 export async function messageRoute(request, db, url, who, entry) {
   const { pathname } = url;
   const method = request.method;
+  // A documents-only seat must not read or answer the scape's requests.
+  if (!who.messaging && /^\/v1\/(card|directory|inbox|outbox|messages)(\/|$)/.test(pathname)) {
+    throw new HttpError(403, 'this seat is for documents only');
+  }
   const list = async (where) => (await db.prepare(
     `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE ${where} LIMIT 50`,
   ).bind(who.agent).all()).results;

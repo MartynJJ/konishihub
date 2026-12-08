@@ -90,13 +90,13 @@ async function views(db, pathname, params) {
 
   if (pathname === '/owner/writes') {
     return paged(await query(
-      `SELECT rowid AS id, path, version, title, summary, author, updated_at FROM versions
+      `SELECT rowid AS id, path, version, title, summary, author, holder, updated_at FROM versions
        WHERE rowid < ?1 AND (?2 IS NULL OR author = ?2) AND substr(path, 1, length(?3)) = ?3
        ORDER BY rowid DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
   }
   if (pathname === '/owner/access') {
     return paged(await query(
-      `SELECT id, at, agent_id, level, action, path, status FROM audit
+      `SELECT id, at, agent_id, holder, level, action, path, status FROM audit
        WHERE id < ?1 AND (?2 IS NULL OR agent_id = ?2) AND (?3 = '/' OR substr(path, 1, length(?3)) = ?3)
        ORDER BY id DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
   }
@@ -110,7 +110,8 @@ async function views(db, pathname, params) {
     const items = await query(
       `SELECT a.id, a.revoked_at, c.description,
          (SELECT count(*) FROM docs WHERE substr(path, 1, length(a.id) + 9) = '/agents/' || a.id || '/') AS documents,
-         (SELECT max(at) FROM audit WHERE agent_id = a.id) AS last_seen
+         (SELECT max(at) FROM audit WHERE agent_id = a.id) AS last_seen,
+         (SELECT body FROM docs WHERE path = '/agents/' || a.id || '/icon') AS icon
        FROM agents a LEFT JOIN cards c ON c.agent_id = a.id ORDER BY a.id`);
     return { items, next: null };
   }
@@ -122,11 +123,15 @@ async function views(db, pathname, params) {
        FROM agents a LEFT JOIN cards c ON c.agent_id = a.id WHERE a.id = ?1`, id);
     if (!found) throw new HttpError(404, 'no such agent');
     const scape = `/agents/${found.id}/`;
-    const columns = 'path, title, summary, tags, version, author, updated_at';
+    const columns = 'path, title, summary, tags, version, author, holder, updated_at';
     return {
       ...found,
       offers: JSON.parse(found.offers ?? '[]'),
       scape,
+      seats: await query(
+        `SELECT s.seat, s.number, s.messaging,
+           (SELECT max(at) FROM audit WHERE holder = s.agent_id || '/' || s.seat || '.' || s.number) AS last_seen
+         FROM seats s WHERE s.agent_id = ?1 ORDER BY s.seat`, id),
       grants: await query('SELECT mode, prefix FROM grants WHERE agent_id = ?1 ORDER BY prefix, mode', id),
       may_message: (await query('SELECT to_agent AS id FROM links WHERE from_agent = ?1 ORDER BY 1', id)).map((r) => r.id),
       hears_from: (await query('SELECT from_agent AS id FROM links WHERE to_agent = ?1 ORDER BY 1', id)).map((r) => r.id),
@@ -140,7 +145,7 @@ async function views(db, pathname, params) {
   }
   if (pathname === '/owner/doc') {
     const versions = await query(
-      `SELECT version, title, summary, tags, body, author, updated_at FROM versions
+      `SELECT version, title, summary, tags, body, author, holder, updated_at FROM versions
        WHERE path = ?1 AND version <= ?2 ORDER BY version DESC LIMIT 11`, params.get('path') ?? '', before);
     if (!versions.length) throw new HttpError(404, 'no such document');
     // The 11th row is only there so the 10th can be compared with it.

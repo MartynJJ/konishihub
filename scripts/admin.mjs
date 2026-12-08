@@ -9,7 +9,9 @@ import { createKeyFile } from '../portal/keyfile.js';
 const USAGE = `usage: npm run admin -- <command> [--remote]
   add-agent <id>                      create an agent with its own private space
   token <id> <read|write> [days=90]   issue a token (shown once)
-  enroll-code <id>                    one-time code the agent swaps for its tokens
+  enroll-code <id> [seat=main] [--docs-only]
+                                      one-time code for a new holder of that seat;
+                                      --docs-only: no cards or messages
   grant <id> <read|write> <path>      allow a path; end with / for a subtree
   ungrant <id> <read|write> <path>
   link <from> <to>                    let one agent send requests to another
@@ -19,7 +21,8 @@ const USAGE = `usage: npm run admin -- <command> [--remote]
   owner-key [file=owner.key]          make your portal key; replaces any earlier one`;
 
 const remote = process.argv.includes('--remote');
-const [command, ...args] = process.argv.slice(2).filter((a) => a !== '--remote');
+const docsOnly = process.argv.includes('--docs-only');
+const [command, ...args] = process.argv.slice(2).filter((a) => !['--remote', '--docs-only'].includes(a));
 
 // With HUB_DB set, commands go to the self-hosted server's database file.
 // Values are placed into SQL text, so each one must match a strict pattern.
@@ -109,12 +112,14 @@ if (command === 'setup-code') {
   console.log(`${m} token for ${a}, expires ${expires}. Shown once:\n${token}`);
 } else if (command === 'enroll-code') {
   const a = id();
+  const seat = check(args[1] ?? 'main', /^[a-z0-9][a-z0-9-]{0,19}$/, 'seat');
   const code = randomBytes(18).toString('base64url');
   const hash = createHash('sha256').update(code).digest('hex');
   const expires = new Date(Date.now() + 30 * 60000).toISOString();
-  await run(`DELETE FROM enroll_codes WHERE agent_id = '${a}'; INSERT INTO enroll_codes
-    VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${expires}')`);
-  console.log(`one-time code for ${a}, valid 30 minutes:\n${code}`);
+  await run(`DELETE FROM enroll_codes WHERE agent_id = '${a}' AND seat = '${seat}';
+    INSERT INTO enroll_codes (hash, agent_id, expires_at, seat, messaging)
+    VALUES ('${hash}', (SELECT id FROM agents WHERE id = '${a}' AND revoked_at IS NULL), '${expires}', '${seat}', ${docsOnly ? 0 : 1})`);
+  console.log(`one-time code for ${a}/${seat}, valid 30 minutes:\n${code}`);
 } else if (command === 'grant') {
   await run(`INSERT OR IGNORE INTO grants VALUES ('${id()}','${mode()}','${prefix()}')`);
   console.log('granted');
