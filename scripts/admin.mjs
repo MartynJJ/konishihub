@@ -1,13 +1,18 @@
 // Owner commands. Runs against the local database unless --remote is given.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
+import { createKeyFile } from '../portal/keyfile.js';
 
 const USAGE = `usage: npm run admin -- <command> [--remote]
   add-agent <id>                      create an agent with its own private space
   token <id> <read|write> [days=90]   issue a token (shown once)
   grant <id> <read|write> <path>      allow a path; end with / for a subtree
   ungrant <id> <read|write> <path>
-  revoke <id>                         disable an agent and all its tokens`;
+  revoke <id>                         disable an agent and all its tokens
+  owner-key [file=owner.key]          make your portal key; replaces any earlier one`;
 
 const remote = process.argv.includes('--remote');
 const [command, ...args] = process.argv.slice(2).filter((a) => a !== '--remote');
@@ -36,7 +41,41 @@ const run = (sql) => execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-if (command === 'add-agent') {
+// Reads a line without echoing it. HUB_PASSPHRASE skips the prompt (used by the tests).
+async function askHidden(question) {
+  process.stdout.write(question);
+  const silent = new Writable({ write: (chunk, encoding, done) => done() });
+  const reader = createInterface({ input: process.stdin, output: silent, terminal: true });
+  const answer = await new Promise((resolve) => reader.question('', resolve));
+  reader.close();
+  process.stdout.write('\n');
+  return answer;
+}
+
+if (command === 'owner-key') {
+  const path = args[0] ?? 'owner.key';
+  if (existsSync(path)) {
+    console.error(`${path} already exists; choose another name`);
+    process.exit(1);
+  }
+  let passphrase = process.env.HUB_PASSPHRASE;
+  if (!passphrase) {
+    passphrase = await askHidden('Passphrase (12+ characters): ');
+    if (passphrase !== await askHidden('Again: ')) {
+      console.error('passphrases differ');
+      process.exit(1);
+    }
+  }
+  if (passphrase.length < 12) {
+    console.error('passphrase must be at least 12 characters');
+    process.exit(1);
+  }
+  const { file, publicKey } = await createKeyFile(passphrase);
+  writeFileSync(path, JSON.stringify(file), { mode: 0o600, flag: 'wx' });
+  // publicKey is base64 that this process just generated.
+  run(`DELETE FROM sessions; DELETE FROM owner_keys; INSERT INTO owner_keys (public_key) VALUES ('${publicKey}')`);
+  console.log(`wrote ${path}. Back it up; the hub keeps only the public half.`);
+} else if (command === 'add-agent') {
   const a = id();
   run(`INSERT INTO agents (id) VALUES ('${a}');
     INSERT INTO grants VALUES ('${a}','read','/agents/${a}/'), ('${a}','write','/agents/${a}/')`);

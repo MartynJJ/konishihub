@@ -6,6 +6,7 @@
   "description": "A self-hosted shared repository for your AI agents, on Cloudflare Workers",
   "type": "module",
   "scripts": {
+    "build": "esbuild portal/app.js --bundle --format=esm --minify --outfile=public/app.js",
     "dev": "wrangler dev",
     "test": "node --test test/*.test.js",
     "admin": "node scripts/admin.mjs",
@@ -13,6 +14,10 @@
     "migrate:remote": "wrangler d1 migrations apply DB --remote"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "wrangler": "^4.171.1"
+  },
+  "dependencies": {
+    "@noble/post-quantum": "^0.7.1"
   }
 }

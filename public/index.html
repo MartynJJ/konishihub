@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent hub</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Agent hub</h1>
+    <nav id="nav" hidden>
+      <a href="#writes">Writes</a>
+      <a href="#access">Reads and refusals</a>
+      <button id="logout" type="button">Sign out</button>
+    </nav>
+  </header>
+  <main>
+    <form id="login" hidden>
+      <label>Owner key file <input id="keyfile" type="file" required></label>
+      <label>Passphrase <input id="passphrase" type="password" autocomplete="current-password" required></label>
+      <button>Sign in</button>
+    </form>
+    <p id="message" role="status"></p>
+    <form id="filters" hidden>
+      <label>Agent <input name="agent"></label>
+      <label>Path starts with <input name="path" placeholder="/shared/"></label>
+      <button>Filter</button>
+    </form>
+    <section id="view"></section>
+  </main>
+</body>
+</html>

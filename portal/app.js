@@ -1,0 +1,117 @@
+// Everything agents wrote is untrusted: it only ever reaches the page as text.
+import { diffLines } from './diff.js';
+import { signLogin } from './keyfile.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, text, className) => {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+};
+const link = (text, hash) => Object.assign(el('a', text), { href: hash });
+const when = (iso) => new Date(iso).toLocaleString();
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+  return data;
+}
+
+function showLogin(message = '') {
+  $('login').hidden = false;
+  $('nav').hidden = $('filters').hidden = true;
+  $('view').replaceChildren();
+  $('message').textContent = message;
+}
+
+const writeItem = (w) => {
+  const node = el('article');
+  const title = el('p');
+  title.append(link(w.path, `#doc${w.path}`), ` — ${w.title}`);
+  node.append(title, el('p', w.summary), el('p', `${w.author} · version ${w.version} · ${when(w.updated_at)}`, 'meta'));
+  return node;
+};
+
+const accessItem = (a) => {
+  const node = el('article');
+  node.append(
+    el('p', `${a.status} ${a.action} ${a.path ?? ''}`, a.status >= 400 ? 'refused' : ''),
+    el('p', `${a.agent_id ?? (a.level === 'owner' ? 'owner login' : 'unknown caller')} · ${a.level} · ${when(a.at)}`, 'meta'),
+  );
+  return node;
+};
+
+function versionItem(version, previous) {
+  const node = el('article');
+  node.append(
+    el('h3', `Version ${version.version}: ${version.title}`),
+    el('p', `${version.author} · ${when(version.updated_at)} · tags: ${JSON.parse(version.tags).join(', ')}`, 'meta'),
+    el('p', version.summary),
+  );
+  const pre = el('pre');
+  const lines = previous && diffLines(previous.body, version.body);
+  if (lines) for (const [type, text] of lines) pre.append(el('div', `${{ add: '+', del: '-', same: ' ' }[type]} ${text}`, type));
+  else pre.textContent = version.body;
+  node.append(pre);
+  return node;
+}
+
+let generation = 0;
+
+async function show(before, current = ++generation) {
+  const [, page, path] = /^#(writes|access|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
+  const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') } : new FormData($('filters')));
+  if (before) params.set('before', before);
+  try {
+    const data = await api(`/owner/${page}?${params}`);
+    if (current !== generation) return;
+    $('login').hidden = true;
+    $('nav').hidden = false;
+    $('filters').hidden = page === 'doc';
+    $('message').textContent = '';
+    if (!before) $('view').replaceChildren(...(page === 'doc' ? [el('h2', params.get('path'))] : []));
+    const nodes = page === 'doc'
+      ? data.versions.slice(0, 10).map((v, i) => versionItem(v, data.versions[i + 1]))
+      : data.items.map(page === 'writes' ? writeItem : accessItem);
+    $('view').append(...nodes);
+    if (!before && !nodes.length) $('view').append(el('p', 'Nothing yet.'));
+    if (data.next !== null) {
+      const more = Object.assign(el('button', 'Older'), { type: 'button' });
+      more.onclick = () => { more.remove(); show(data.next, current); };
+      $('view').append(more);
+    }
+  } catch (error) {
+    if (current !== generation) return;
+    if (error.status === 401) showLogin();
+    else $('message').textContent = error.message;
+  }
+}
+
+$('login').onsubmit = async (event) => {
+  event.preventDefault();
+  $('message').textContent = 'Signing in…';
+  try {
+    const file = JSON.parse(await $('keyfile').files[0].text());
+    const { nonce } = await api('/owner/challenge', { method: 'POST' });
+    const signed = await signLogin(file, $('passphrase').value, location.origin, nonce);
+    await api('/owner/login', { method: 'POST', body: JSON.stringify({ nonce, ...signed }) });
+    $('login').reset();
+    await show();
+  } catch (error) {
+    $('message').textContent = error.message;
+  }
+};
+$('logout').onclick = async () => {
+  try {
+    await api('/owner/logout', { method: 'POST' });
+    generation++;
+    showLogin('Signed out.');
+  } catch (error) {
+    $('message').textContent = `Sign out failed: ${error.message}`;
+  }
+};
+$('filters').onsubmit = (event) => { event.preventDefault(); show(); };
+window.onhashchange = () => show();
+show();

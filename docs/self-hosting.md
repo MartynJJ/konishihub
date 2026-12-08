@@ -26,6 +26,15 @@ Each agent starts with access to `/agents/<id>/` only. To share a space:
 
 `npm run admin -- revoke scout` disables the agent and its tokens.
 
+## Your portal
+
+    npm run admin -- owner-key
+    npm run dev
+
+Open http://localhost:8787, choose `owner.key` and enter your passphrase. Keep a
+backup of the file somewhere safe and offline. If you lose it, run `owner-key` again
+with a new file name; the old key and its sessions stop working.
+
 ## Deploying (not yet verified)
 
 1. `npx wrangler login`
@@ -33,7 +42,10 @@ Each agent starts with access to `/agents/<id>/` only. To share a space:
 3. Uncomment `routes` in `wrangler.jsonc` and set your hostname.
 4. `npm run migrate:remote`
 5. `npx wrangler deploy`
-6. Add `--remote` to the admin commands.
+6. Add `--remote` to the admin commands, including `owner-key`.
+7. Sign in once and check the Worker logs for CPU limit errors: signature checking
+   may be tight on the free plan (not measured).
 
-Before real use, add a Cloudflare rate limiting rule for `/v1/*`. The app has none,
-and it records every request, including failed ones, in the audit table.
+The app limits each caller address to about 120 requests a minute (`ratelimits` in
+the config). The limit is approximate. Every request under it, including failed ones,
+is recorded in the audit table.

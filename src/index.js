@@ -1,4 +1,6 @@
 import { guide, llmsTxt } from './guide.js';
+import { HttpError, readJson, respond, sha256 } from './http.js';
+import { ownerRoute } from './owner.js';
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const PAGE = 50;
@@ -7,29 +9,6 @@ const PATH = /^(\/[a-z0-9_-][a-z0-9._-]*)+$/;
 // SQL condition: may agent ?1 use mode ?2 on the path in `column`?
 const allowed = (column) => `EXISTS (SELECT 1 FROM grants g WHERE g.agent_id = ?1 AND g.mode = ?2
   AND (g.prefix = ${column} OR (substr(g.prefix, -1) = '/' AND substr(${column}, 1, length(g.prefix)) = g.prefix)))`;
-
-class HttpError extends Error {
-  constructor(status, message, extra = {}) {
-    super(message);
-    this.status = status;
-    this.extra = extra;
-  }
-}
-
-const respond = (body, status = 200, type = 'application/json') =>
-  new Response(type === 'application/json' ? JSON.stringify(body) : body, {
-    status,
-    headers: {
-      'content-type': `${type}; charset=utf-8`,
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    },
-  });
-
-async function sha256(text) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 async function authenticate(request, db) {
   const match = /^Bearer (\S+)$/.exec(request.headers.get('authorization') ?? '');
@@ -82,21 +61,6 @@ async function search(db, who, params) {
   return page(results);
 }
 
-async function readJson(request) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request.body ?? []) {
-    size += chunk.byteLength;
-    if (size > MAX_REQUEST_BYTES) throw new HttpError(413, 'request is over 256 KB');
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(await new Blob(chunks).text());
-  } catch {
-    throw new HttpError(400, 'body must be JSON');
-  }
-}
-
 function validate(doc) {
   const text = (v, max) => typeof v === 'string' && v.trim() !== '' && v.length <= max;
   if (!text(doc?.title, 200)) throw new HttpError(400, 'title is required (max 200 characters)');
@@ -108,7 +72,7 @@ function validate(doc) {
 }
 
 async function write(db, who, path, request) {
-  const doc = validate(await readJson(request));
+  const doc = validate(await readJson(request, MAX_REQUEST_BYTES));
   const values = [path, doc.title, doc.summary, JSON.stringify(doc.tags), doc.body, who.agent];
   const now = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
   const statement = doc.base_version === 0
@@ -130,11 +94,16 @@ async function write(db, who, path, request) {
   return { path, version: saved.version };
 }
 
-async function route(request, db, url, entry) {
+async function route(request, { DB: db, LIMITER: limiter }, url, entry) {
   const { pathname, origin, searchParams } = url;
   const method = request.method;
 
   if (method === 'GET' && pathname === '/llms.txt') return respond(llmsTxt(origin), 200, 'text/plain');
+  // Per caller address. The binding is approximate and counted per Cloudflare location.
+  if (limiter && !(await limiter.limit({ key: request.headers.get('cf-connecting-ip') ?? 'local' })).success) {
+    throw new HttpError(429, 'too many requests; wait a minute');
+  }
+  if (pathname.startsWith('/owner/')) return ownerRoute(request, db, url, entry);
   if (!pathname.startsWith('/v1/')) throw new HttpError(404, 'not found; see /llms.txt');
 
   const who = await authenticate(request, db);
@@ -169,16 +138,18 @@ export default {
     const entry = { agent: null, path: null };
     let response;
     try {
-      response = await route(request, env.DB, url, entry);
+      response = await route(request, env, url, entry);
     } catch (error) {
       if (!(error instanceof HttpError)) console.error(error);
       response = error instanceof HttpError
         ? respond({ error: error.message, ...error.extra }, error.status)
         : respond({ error: 'internal error' }, 500);
     }
-    if (url.pathname.startsWith('/v1/')) {
+    // Log all agent requests, and owner login attempts. Owner browsing is not logged.
+    const level = url.pathname.startsWith('/v1/') ? 'token' : url.pathname === '/owner/login' ? 'owner' : null;
+    if (level && response.status !== 429) {
       await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status) VALUES (?1, ?2, ?3, ?4, ?5)')
-        .bind(entry.agent, 'token', `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status)
+        .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status)
         .run();
     }
     return response;

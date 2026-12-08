@@ -4,3 +4,4 @@ node_modules/
 .env
 wrangler.jsonc
 *.key
+public/app.js

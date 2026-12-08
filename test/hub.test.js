@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { diffLines } from '../portal/diff.js';
+import { signLogin } from '../portal/keyfile.js';
 
 // End to end: a real local Worker and database, set up with the real admin commands.
 const state = mkdtempSync(join(tmpdir(), 'hub-test-'));
@@ -107,4 +110,63 @@ test('refusals are audited without storing tokens', async () => {
   assert.ok(results.some((r) => r.status === 403 && r.agent_id === 'bob'));
   assert.ok(results.some((r) => r.status === 401 && r.agent_id === null));
   assert.ok(!JSON.stringify(results).includes(tokens['alice-write']));
+});
+
+const origin = `http://127.0.0.1:${port}`;
+const passphrase = 'test passphrase only';
+const post = (path, body, headers = {}) =>
+  fetch(origin + path, { method: 'POST', headers: { origin, ...headers }, body: body && JSON.stringify(body) });
+const nonceFor = async () => (await (await post('/owner/challenge')).json()).nonce;
+
+test('owner signs in with the key file and sees writes, history and refusals', async () => {
+  const keyPath = join(state, 'owner.key');
+  execFileSync('node', ['scripts/admin.mjs', 'owner-key', keyPath], { env: { ...env, HUB_PASSPHRASE: passphrase }, stdio: 'pipe' });
+  const file = JSON.parse(readFileSync(keyPath, 'utf8'));
+
+  assert.equal((await fetch(`${origin}/owner/writes`)).status, 401);
+  assert.equal((await call('/owner/writes', 'alice-read')).status, 401, 'agent tokens do not open the portal');
+  await assert.rejects(signLogin(file, 'wrong passphrase!', origin, 'x'), /wrong passphrase/);
+
+  // A signature made for another site is refused.
+  let nonce = await nonceFor();
+  const elsewhere = await signLogin(file, passphrase, 'https://evil.example', nonce);
+  assert.equal((await post('/owner/login', { nonce, ...elsewhere })).status, 401);
+
+  nonce = await nonceFor();
+  const signed = await signLogin(file, passphrase, origin, nonce);
+  assert.equal((await post('/owner/login', { nonce, ...signed }, { origin: 'https://evil.example' })).status, 403);
+  const login = await post('/owner/login', { nonce, ...signed });
+  assert.equal(login.status, 200);
+  assert.equal((await post('/owner/login', { nonce, ...signed })).status, 401, 'challenge is single use');
+  const setCookie = login.headers.get('set-cookie');
+  for (const flag of ['HttpOnly', 'Secure', 'SameSite=Strict']) assert.ok(setCookie.includes(flag));
+  const headers = { cookie: setCookie.split(';')[0] };
+  const get = async (path) => (await fetch(origin + path, { headers })).json();
+
+  const writes = await get('/owner/writes?agent=alice&path=/agents/alice/v');
+  assert.deepEqual(writes.items.map((w) => [w.version, w.author]), [[2, 'alice'], [1, 'alice']]);
+  const doc = await get('/owner/doc?path=/agents/alice/v');
+  assert.deepEqual(doc.versions.map((v) => v.body), ['giraffe', 'zebra notes']);
+  const access = await get('/owner/access?agent=bob');
+  assert.ok(access.items.some((a) => a.status === 403));
+
+  assert.equal((await post('/owner/logout', undefined, headers)).status, 200);
+  assert.equal((await fetch(`${origin}/owner/writes`, { headers })).status, 401);
+});
+
+test('portal page is served with a strict content policy', async () => {
+  const response = await fetch(`${origin}/`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-security-policy'), /script-src 'self'/);
+  assert.equal((await fetch(`${origin}/app.js`)).status, 200);
+});
+
+test('floods are rate limited', async () => {
+  const statuses = [];
+  for (let i = 0; i < 150; i++) statuses.push((await fetch(`${origin}/v1/index`)).status);
+  assert.ok(statuses.includes(429));
+});
+
+test('line diff', () => {
+  assert.deepEqual(diffLines('a\nb\nc', 'a\nc\nd'), [['same', 'a'], ['del', 'b'], ['same', 'c'], ['add', 'd']]);
 });

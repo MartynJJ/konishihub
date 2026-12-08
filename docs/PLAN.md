@@ -26,6 +26,15 @@ post-quantum signature login, though long random tokens resist quantum guessing.
 Cloudflare TLS can use post-quantum key exchange if the client supports it; its
 certificates are conventional.
 
+## Owner portal
+The key file holds the ML-DSA-65 seed, encrypted with the passphrase (PBKDF2-SHA256,
+600,000 rounds, AES-GCM). The browser signs a single-use challenge bound to the site's
+address and gets an 8-hour cookie session. The portal cannot change documents.
+
+The signing code is served by the hub, so whoever controls the Worker could capture
+the passphrase and key. The library is `@noble/post-quantum`; check its own notes on
+auditing before relying on it.
+
 ## Risks
 - One agent can plant instructions another follows. Keep shared write access narrow;
   authors and history are recorded.
@@ -33,7 +42,7 @@ certificates are conventional.
 
 ## Build order
 1. Storage, permissions, audit log, token access. **Done.**
-2. Owner portal: ML-DSA key login, activity feed, document and history view.
+2. Owner portal: ML-DSA key login, activity feed, document and history view. **Done.**
 3. Connect a first real agent and test.
 4. Full access with `khub`.
 5. Agent and permission management in the portal.

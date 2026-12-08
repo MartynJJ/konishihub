@@ -1,0 +1,110 @@
+// The owner's side of the hub: key login, then read-only views of everything.
+import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
+import { fromBase64, loginMessage } from '../portal/keyfile.js';
+import { HttpError, readJson, respond, sha256 } from './http.js';
+
+const SESSION_HOURS = 8;
+const PAGE = 50;
+const COOKIE = '__Host-session';
+
+const random = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+const later = (ms) => new Date(Date.now() + ms).toISOString();
+const cookie = (value, maxAge) => `${COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`;
+const sessionToken = (request) => new RegExp(`(?:^|; )${COOKIE}=([0-9a-f]{64})`).exec(request.headers.get('cookie') ?? '')?.[1];
+
+async function challenge(db) {
+  const nonce = random();
+  await db.batch([
+    db.prepare("DELETE FROM challenges WHERE julianday(expires_at) < julianday('now')"),
+    db.prepare('INSERT INTO challenges VALUES (?1, ?2)').bind(nonce, later(120_000)),
+  ]);
+  return respond({ nonce });
+}
+
+async function login(request, db, origin) {
+  const body = await readJson(request, 16 * 1024);
+  // Deleting first makes every challenge single use, including after a bad signature.
+  const used = await db.prepare(
+    "DELETE FROM challenges WHERE nonce = ?1 AND julianday(expires_at) > julianday('now') RETURNING nonce",
+  ).bind(String(body?.nonce)).first();
+  const key = await db.prepare('SELECT public_key FROM owner_keys WHERE public_key = ?1').bind(String(body?.public_key)).first();
+  let valid = false;
+  if (used && key) {
+    try {
+      valid = ml_dsa65.verify(fromBase64(body.signature), loginMessage(origin, used.nonce), fromBase64(key.public_key));
+    } catch {
+      valid = false;
+    }
+  }
+  if (!valid) throw new HttpError(401, 'login failed');
+  const token = random();
+  await db.prepare('INSERT INTO sessions VALUES (?1, ?2, ?3)')
+    .bind(await sha256(token), key.public_key, later(SESSION_HOURS * 3_600_000)).run();
+  return respond({ ok: true }, 200, 'application/json', { 'set-cookie': cookie(token, SESSION_HOURS * 3600) });
+}
+
+async function requireSession(request, db) {
+  const token = sessionToken(request);
+  // Joining owner_keys ends all sessions of a replaced key.
+  const row = token && await db.prepare(
+    `SELECT s.hash FROM sessions s JOIN owner_keys k ON k.public_key = s.public_key
+     WHERE s.hash = ?1 AND julianday(s.expires_at) > julianday('now')`,
+  ).bind(await sha256(token)).first();
+  if (!row) throw new HttpError(401, 'not signed in');
+  return row.hash;
+}
+
+const paged = (rows, cursor) => ({
+  items: rows.slice(0, PAGE),
+  next: rows.length > PAGE ? rows[PAGE - 1][cursor] : null,
+});
+
+async function views(db, pathname, params) {
+  const agent = params.get('agent') || null;
+  const under = params.get('path') || '/';
+  const before = Number(params.get('before')) || Number.MAX_SAFE_INTEGER;
+  const query = async (sql, ...values) => (await db.prepare(sql).bind(...values).all()).results;
+
+  if (pathname === '/owner/writes') {
+    return paged(await query(
+      `SELECT rowid AS id, path, version, title, summary, author, updated_at FROM versions
+       WHERE rowid < ?1 AND (?2 IS NULL OR author = ?2) AND substr(path, 1, length(?3)) = ?3
+       ORDER BY rowid DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
+  }
+  if (pathname === '/owner/access') {
+    return paged(await query(
+      `SELECT id, at, agent_id, level, action, path, status FROM audit
+       WHERE id < ?1 AND (?2 IS NULL OR agent_id = ?2) AND (?3 = '/' OR substr(path, 1, length(?3)) = ?3)
+       ORDER BY id DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
+  }
+  if (pathname === '/owner/doc') {
+    const versions = await query(
+      `SELECT version, title, summary, tags, body, author, updated_at FROM versions
+       WHERE path = ?1 AND version <= ?2 ORDER BY version DESC LIMIT 11`, params.get('path') ?? '', before);
+    if (!versions.length) throw new HttpError(404, 'no such document');
+    // The 11th row is only there so the 10th can be compared with it.
+    return { versions, next: versions.length > 10 ? versions[9].version - 1 : null };
+  }
+  throw new HttpError(404, 'not found');
+}
+
+export async function ownerRoute(request, db, url, entry) {
+  const { pathname, origin, searchParams } = url;
+  if (request.method === 'POST') {
+    // Browsers always send Origin on POST; refuse other sites.
+    if (request.headers.get('origin') !== origin) throw new HttpError(403, 'wrong origin');
+    if (pathname === '/owner/challenge') return challenge(db);
+    if (pathname === '/owner/login') return login(request, db, origin);
+    if (pathname === '/owner/logout') {
+      const hash = await requireSession(request, db);
+      await db.prepare('DELETE FROM sessions WHERE hash = ?1').bind(hash).run();
+      return respond({ ok: true }, 200, 'application/json', { 'set-cookie': cookie('', 0) });
+    }
+  }
+  if (request.method === 'GET') {
+    await requireSession(request, db);
+    entry.path = searchParams.get('path');
+    return respond(await views(db, pathname, searchParams));
+  }
+  throw new HttpError(404, 'not found');
+}
