@@ -1,5 +1,6 @@
 // Runs the hub on your own machine, for publishing through a Cloudflare Tunnel.
 // It listens on localhost only.
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
@@ -15,7 +16,20 @@ const assets = {
   '/': ['text/html', asset('index.html')],
   '/app.js': ['text/javascript', asset('app.js')],
   '/style.css': ['text/css', asset('style.css')],
+  '/viewer.js': ['text/javascript', asset('viewer.js')],
+  // The agent skill is public: instructions and a client, no content or secrets.
+  '/skill/SKILL.md': ['text/plain', asset('skill/SKILL.md')],
+  '/skill/hub.py': ['text/plain', asset('skill/hub.py')],
 };
+// Cloudflare may tell browsers to keep .js and .css for hours, so the page asks for
+// them by content hash and an update is picked up on the next reload.
+for (const name of ['app.js', 'style.css']) {
+  const digest = createHash('sha256').update(assets[`/${name}`][1]);
+  // app.js loads viewer.js with its own version, so it covers both.
+  if (name === 'app.js') digest.update(assets['/viewer.js'][1]);
+  const hash = digest.digest('hex').slice(0, 12);
+  assets['/'][1] = Buffer.from(assets['/'][1].toString().replace(`"${name}"`, `"${name}?v=${hash}"`));
+}
 // public/_headers is the single list of security headers for both runtimes.
 const security = Object.fromEntries(asset('_headers').toString().split('\n')
   .filter((line) => line.startsWith('  '))
@@ -29,7 +43,7 @@ const LIMITER = {
     return { success: hits.get(key) <= 120 };
   },
 };
-const env = { DB: openDatabase(HUB_DB), LIMITER };
+const env = { DB: openDatabase(HUB_DB), LIMITER, MAX_FILE_BYTES: 10 * 1024 * 1024 };
 
 createServer(async (req, res) => {
   try {

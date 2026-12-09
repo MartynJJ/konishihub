@@ -1,4 +1,5 @@
 import { enroll } from './enroll.js';
+import { fileRoute } from './files.js';
 import { guide, llmsTxt } from './guide.js';
 import { HttpError, readJson, respond, sha256 } from './http.js';
 import { messageRoute } from './messages.js';
@@ -99,7 +100,7 @@ async function write(db, who, path, request) {
   return { path, version: saved.version };
 }
 
-async function route(request, { DB: db, LIMITER: limiter }, url, entry) {
+async function route(request, { DB: db, LIMITER: limiter, MAX_FILE_BYTES: maxFile }, url, entry) {
   const { pathname, origin, searchParams } = url;
   const method = request.method;
 
@@ -118,6 +119,8 @@ async function route(request, { DB: db, LIMITER: limiter }, url, entry) {
 
   const messaging = await messageRoute(request, db, url, who, entry);
   if (messaging) return messaging;
+  const file = await fileRoute(request, db, url, who, entry, allowed, maxFile);
+  if (file) return file;
 
   if (method === 'GET' && pathname === '/v1/guide') {
     const { results } = await db.prepare('SELECT mode, prefix FROM grants WHERE agent_id = ?1 ORDER BY mode, prefix').bind(who.agent).all();

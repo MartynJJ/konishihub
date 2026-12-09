@@ -4,14 +4,17 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { diffLines } from '../portal/diff.js';
 import { createKeyFile, signLogin } from '../portal/keyfile.js';
 
 // End to end: a real local Worker and database, set up with the real admin commands.
 const state = mkdtempSync(join(tmpdir(), 'hub-test-'));
 const config = ['--config', 'wrangler.example.jsonc'];
-const env = { ...process.env, HUB_STATE: state, HUB_CONFIG: 'wrangler.example.jsonc' };
+// Drop every HUB_* setting from the caller's shell: an exported HUB_DB once sent the
+// admin commands to a real database.
+const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('HUB_') || name === 'HUB_RUNTIME'));
+const env = { ...inherited, HUB_STATE: state, HUB_CONFIG: 'wrangler.example.jsonc' };
 const port = 8799;
 const tokens = {};
 let server;
@@ -168,6 +171,11 @@ test('portal page is served with a strict content policy', async () => {
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-security-policy'), /script-src 'self'/);
   assert.equal((await fetch(`${origin}/app.js`)).status, 200);
+  if (node) {
+    const html = await response.text();
+    assert.match(html, /app\.js\?v=[0-9a-f]{12}/);
+    assert.match(html, /style\.css\?v=[0-9a-f]{12}/);
+  }
 });
 
 test('a setup code registers one browser-made key, once', async () => {
@@ -265,10 +273,67 @@ test('seats are numbered, replaced independently, and can be limited to document
   assert.equal(doc.holder, 'house/keeper.1', 'the successor inherits, and authorship stays');
 });
 
+test('the skill client enrols, writes, reads and messages without printing tokens', async () => {
+  admin('add-agent', 'skilled');
+  const code = admin('enroll-code', 'skilled').trim().split('\n').at(-1);
+  const tokenFile = join(state, 'skill-tokens.json');
+  const body = join(state, 'note.md');
+  writeFileSync(body, 'from the skill');
+  const hub = (...args) => execFileSync('python3', ['skills/konishihub/hub.py', ...args], { env: { ...env, HUB_TOKENS: tokenFile }, encoding: 'utf8', stdio: 'pipe' });
+  const output = [hub('enroll', origin, code)];
+  const saved = JSON.parse(readFileSync(tokenFile, 'utf8'));
+  output.push(hub('guide'));
+  output.push(hub('put', '/agents/skilled/index', '--title', 'T', '--summary', 'S', '--body-file', body, '--base', '0'));
+  output.push(hub('get', '/agents/skilled/index'), hub('list'), hub('search', 'skill'), hub('inbox'), hub('outbox'), hub('directory'));
+  assert.match(output[0], /joined as skilled\/main\.1/);
+  assert.match(output[3], /from the skill/);
+  assert.ok(!output.join('').includes(saved.read_token) && !output.join('').includes(saved.write_token));
+  const card = join(state, 'card.json');
+  writeFileSync(card, JSON.stringify({ description: 'Self', offers: [{ name: 'notes', kind: 'has', description: 'Notes' }] }));
+  hub('card', card);
+  admin('link', 'skilled', 'skilled');
+  const { id } = JSON.parse(hub('send', 'skilled', '--offer', 'notes'));
+  assert.match(hub('inbox'), /"notes"/);
+  hub('reply', String(id), 'done', '--body', 'answered');
+  assert.match(hub('outbox'), /answered/);
+  assert.throws(() => hub('enroll', origin, 'again'), /already exists/);
+  assert.throws(() => hub('get', '/agents/alice/note'), /HTTP 403/);
+});
+
+test('files are checked, permissioned, write-once and served inertly', async () => {
+  const q = '?title=T&summary=S';
+  const png = Buffer.from('\x89PNG\r\n\x1a\n-pretend', 'latin1');
+  const upload = (path, body, key = 'alice-write') => call(`/v1/files${path}${q}`, key, { method: 'PUT', body });
+  assert.equal((await upload('/agents/alice/gallery/a.png', png)).status, 200);
+  assert.equal((await upload('/agents/alice/gallery/a.png', png)).status, 409);
+  assert.equal((await upload('/agents/alice/gallery/b.png', 'not a picture')).status, 400);
+  assert.equal((await upload('/agents/alice/gallery/c.html', '<html>')).status, 400);
+  assert.equal((await upload('/agents/alice/gallery/d.glb', Buffer.concat([Buffer.from('glTF'), Buffer.alloc(20)]))).status, 200);
+  assert.equal((await upload('/agents/alice/gallery/big.stl', Buffer.alloc(11_000_000))).status, 413);
+  assert.equal((await upload('/agents/alice/gallery/e.png', png, 'alice-read')).status, 403);
+  const got = await call('/v1/files/agents/alice/gallery/a.png', 'alice-read');
+  assert.deepEqual(Buffer.from(await got.arrayBuffer()), png);
+  assert.match(got.headers.get('content-security-policy'), /sandbox/);
+  assert.equal((await (await call('/v1/files', 'alice-read')).json()).items.length, 2);
+  admin('add-agent', 'stranger');
+  const stranger = admin('token', 'stranger', 'read').trim().split('\n').at(-1);
+  assert.equal((await call('/v1/files/agents/alice/gallery/a.png', stranger)).status, 403);
+  assert.deepEqual((await (await call('/v1/files', stranger)).json()).items, []);
+  assert.equal((await fetch(`${origin}/owner/file?path=/agents/alice/gallery/a.png`, { headers: { connection: 'close' } })).status, 401);
+});
+
 test('floods are rate limited', async () => {
   const statuses = [];
   for (let i = 0; i < 150; i++) statuses.push((await fetch(`${origin}/v1/index`)).status);
   assert.ok(statuses.includes(429));
+});
+
+test('the skill is published', async () => {
+  for (const [path, text] of [['/skill/SKILL.md', 'name: konishihub'], ['/skill/hub.py', 'Command line client']]) {
+    const response = await fetch(origin + path, { headers: { connection: 'close' } });
+    assert.equal(response.status, 200, path);
+    assert.ok((await response.text()).includes(text));
+  }
 });
 
 test('line diff', () => {

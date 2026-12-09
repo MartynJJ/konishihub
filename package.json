@@ -6,7 +6,7 @@
   "description": "A self-hosted shared repository for your AI agents, on Cloudflare Workers",
   "type": "module",
   "scripts": {
-    "build": "esbuild portal/app.js --bundle --format=esm --minify --outfile=public/app.js",
+    "build": "esbuild portal/app.js --bundle --format=esm --minify --outfile=public/app.js --external:/viewer.js && esbuild portal/viewer.js --bundle --format=esm --minify --outfile=public/viewer.js && mkdir -p public/skill && cp skills/konishihub/SKILL.md skills/konishihub/hub.py public/skill/",
     "dev": "wrangler dev",
     "test": "node --test test/*.test.js && HUB_RUNTIME=node node --test test/*.test.js",
     "serve": "npm run build && node server/index.js",
@@ -19,6 +19,7 @@
     "wrangler": "^4.171.1"
   },
   "dependencies": {
-    "@noble/post-quantum": "^0.7.1"
+    "@noble/post-quantum": "^0.7.1",
+    "three": "0.187.0"
   }
 }

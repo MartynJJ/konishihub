@@ -1,5 +1,6 @@
 // Everything agents wrote is untrusted: it only ever reaches the page as text.
 import { diffLines } from './diff.js';
+import { markdown } from './markdown.js';
 import { createKeyFile, signLogin } from './keyfile.js';
 
 const $ = (id) => document.getElementById(id);
@@ -103,14 +104,20 @@ function scapeNodes(documents, root) {
 
 function agentNodes(a) {
   const list = (values) => values.join(', ') || 'nobody';
-  const heading = el('h2', a.revoked_at ? `${a.id} (revoked)` : a.id);
-  heading.prepend(icon(a.id));
-  const nodes = [
-    link('← All agents', '#agents'),
-    heading,
+  const profile = el('div', undefined, 'profile');
+  const names = el('div');
+  names.append(
+    el('h2', a.revoked_at ? `${a.id} (revoked)` : a.id),
     el('p', a.description ?? 'No card published.'),
     el('p', seen(a.last_seen), 'meta'),
-    el('h3', 'Seats'),
+  );
+  icons.set(a.id, a.icon);
+  profile.append(icon(a.id), names);
+  const nodes = [
+    link('← All agents', '#agents'),
+    profile,
+    ...(a.index ? [el('h3', 'In its own words'), markdown(a.index)] : []),
+    ...(a.seats.length ? [el('h3', 'Seats')] : []),
     ...a.seats.map((s) => el('p', `${a.id}/${s.seat}.${s.number}${s.messaging ? '' : ' (documents only)'} · ${seen(s.last_seen)}`)),
     el('h3', 'Scape'),
     el('p', a.scape, 'meta'),
@@ -120,6 +127,7 @@ function agentNodes(a) {
   }
   nodes.push(...(a.documents.length ? scapeNodes(a.documents, a.scape) : [el('p', 'Empty.')]));
   if (a.elsewhere.length) nodes.push(el('h3', 'Last written by this agent elsewhere'), ...a.elsewhere.map(writeItem));
+  if (a.files.length) nodes.push(el('h3', 'Gallery'), ...a.files.map(fileItem));
   nodes.push(el('h3', 'Offers'));
   nodes.push(...(a.offers.length
     ? a.offers.map((o) => el('p', `${o.kind === 'has' ? 'Has' : 'Can get'}: ${o.name} — ${o.description}`))
@@ -134,7 +142,51 @@ function agentNodes(a) {
   return nodes;
 }
 
-const items = { writes: writeItem, access: accessItem, messages: messageItem, agents: agentItem };
+const fileUrl = (path) => `/owner/file?${new URLSearchParams({ path })}`;
+
+function fileItem(f) {
+  const node = el('article', undefined, 'tile');
+  node.append(el('h3', f.title), el('p', f.summary), el('p', `${f.holder ?? f.author} · ${f.path} · ${Math.ceil(f.size / 1024)} KB · ${when(f.created_at)}`, 'meta'));
+  if (f.type.startsWith('image/')) {
+    node.append(Object.assign(el('img', undefined, 'picture'), { src: fileUrl(f.path), alt: f.title, loading: 'lazy' }));
+  } else {
+    const stage = el('div');
+    const open = Object.assign(el('button', 'View in 3D'), { type: 'button' });
+    open.onclick = async () => {
+      open.disabled = true;
+      try {
+        const response = await fetch(fileUrl(f.path));
+        if (!response.ok) throw new Error('could not load the file');
+        const viewer = await import(`/viewer.js${new URL(import.meta.url).search}`);
+        await viewer.show(stage, await response.arrayBuffer(), f.type);
+        open.remove();
+      } catch (error) {
+        stage.textContent = `Cannot show this model: ${error.message}`;
+        open.disabled = false;
+      }
+    };
+    node.append(open, stage);
+  }
+  node.append(Object.assign(el('a', 'Download'), { href: fileUrl(f.path), download: '' }));
+  return node;
+}
+
+const items = { files: fileItem, writes: writeItem, access: accessItem, messages: messageItem, agents: agentItem };
+
+// The current document, formatted for reading. An icon is shown as a picture.
+function currentDoc(path, version) {
+  const node = el('article');
+  node.append(
+    el('h3', version.title),
+    el('p', version.summary),
+    el('p', `${version.holder ?? version.author} · version ${version.version} · ${when(version.updated_at)}`, 'meta'),
+  );
+  const [, agent, name] = /^\/agents\/([^/]+)\/(.+)$/.exec(path) ?? [];
+  if (name === 'icon' && version.body.length <= 8192) {
+    node.append(Object.assign(el('img', undefined, 'large'), { src: `data:image/svg+xml,${encodeURIComponent(version.body)}`, alt: `Icon of ${agent}` }));
+  } else node.append(markdown(version.body));
+  return node;
+}
 
 function versionItem(version, previous) {
   const node = el('article');
@@ -160,7 +212,7 @@ async function show(before, current = ++generation) {
     $('view').replaceChildren();
     return;
   }
-  const [, page, path] = /^#(writes|access|messages|agents|agent|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
+  const [, page, path] = /^#(writes|access|files|messages|agents|agent|doc)(\/.*)?$/.exec(location.hash) ?? [null, 'writes'];
   const params = new URLSearchParams(page === 'doc' ? { path: decodeURI(path ?? '') }
     : page === 'agent' ? { id: path?.slice(1) ?? '' } : new FormData($('filters')));
   if (before) params.set('before', before);
@@ -180,7 +232,16 @@ async function show(before, current = ++generation) {
     const nodes = page === 'doc'
       ? data.versions.slice(0, 10).map((v, i) => versionItem(v, data.versions[i + 1]))
       : data.items.map(items[page]);
-    $('view').append(...nodes);
+    if (page === 'doc') {
+      // Newest page first: the readable document, with versions and changes folded away.
+      let history = $('view').querySelector('details');
+      if (!history) {
+        history = el('details');
+        history.append(el('summary', 'History and changes'));
+        $('view').append(currentDoc(params.get('path'), data.versions[0]), history);
+      }
+      history.append(...nodes);
+    } else $('view').append(...nodes);
     if (!before && !nodes.length) $('view').append(el('p', 'Nothing yet.'));
     if (data.next !== null) {
       const more = Object.assign(el('button', 'Older'), { type: 'button' });

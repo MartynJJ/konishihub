@@ -5,3 +5,5 @@ node_modules/
 wrangler.jsonc
 *.key
 public/app.js
+public/viewer.js
+public/skill/

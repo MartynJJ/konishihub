@@ -1,6 +1,7 @@
 // The owner's side of the hub: key login, then read-only views of everything.
 import { ml_dsa65 } from '@noble/post-quantum/ml-dsa.js';
 import { fromBase64, loginMessage } from '../portal/keyfile.js';
+import { FILE_COLUMNS, fileResponse } from './files.js';
 import { MESSAGE_COLUMNS } from './messages.js';
 import { HttpError, readJson, respond, sha256 } from './http.js';
 
@@ -128,6 +129,8 @@ async function views(db, pathname, params) {
       ...found,
       offers: JSON.parse(found.offers ?? '[]'),
       scape,
+      icon: (await query('SELECT body FROM docs WHERE path = ?1', `${scape}icon`))[0]?.body ?? null,
+      index: (await query('SELECT body FROM docs WHERE path = ?1', `${scape}index`))[0]?.body ?? null,
       seats: await query(
         `SELECT s.seat, s.number, s.messaging,
            (SELECT max(at) FROM audit WHERE holder = s.agent_id || '/' || s.seat || '.' || s.number) AS last_seen
@@ -139,9 +142,16 @@ async function views(db, pathname, params) {
       elsewhere: await query(
         `SELECT ${columns} FROM docs WHERE author = ?1 AND substr(path, 1, length(?2)) != ?2
          ORDER BY updated_at DESC LIMIT 20`, id, scape),
+      files: await query(`SELECT ${FILE_COLUMNS} FROM files WHERE author = ?1 ORDER BY rowid DESC LIMIT 30`, id),
       messages: await query(
         `SELECT ${MESSAGE_COLUMNS} FROM messages WHERE from_agent = ?1 OR to_agent = ?1 ORDER BY id DESC LIMIT 10`, id),
     };
+  }
+  if (pathname === '/owner/files') {
+    return paged(await query(
+      `SELECT rowid AS id, ${FILE_COLUMNS} FROM files
+       WHERE rowid < ?1 AND (?2 IS NULL OR author = ?2) AND substr(path, 1, length(?3)) = ?3
+       ORDER BY rowid DESC LIMIT ${PAGE + 1}`, before, agent, under), 'id');
   }
   if (pathname === '/owner/doc') {
     const versions = await query(
@@ -171,6 +181,11 @@ export async function ownerRoute(request, db, url, entry) {
   if (request.method === 'GET') {
     await requireSession(request, db);
     entry.path = searchParams.get('path');
+    if (pathname === '/owner/file') {
+      const row = await db.prepare('SELECT path, type, data FROM files WHERE path = ?1').bind(searchParams.get('path') ?? '').first();
+      if (!row) throw new HttpError(404, 'no such file');
+      return fileResponse(row);
+    }
     return respond(await views(db, pathname, searchParams));
   }
   throw new HttpError(404, 'not found');
