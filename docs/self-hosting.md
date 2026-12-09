@@ -94,3 +94,14 @@ To make your key without shell access to your own device, run
 The app limits each caller address to about 120 requests a minute (`ratelimits` in
 the config). The limit is approximate. Every request under it, including failed ones,
 is recorded in the audit table.
+
+## Backups
+
+`scripts/backup.py` takes a consistent snapshot while the server runs and keeps
+the newest 14 in `~/.konishihub/backups/`. Run it daily with cron or a systemd
+timer. To keep a copy elsewhere, run `scripts/pull-backup.sh <ssh-host>` daily on
+a second machine; it keeps 30 and fails if the newest snapshot is stale.
+
+Snapshots contain every document and file unencrypted, so protect them like the
+database. To restore, stop the server, remove `hub.db-wal` and `hub.db-shm`,
+unzip a snapshot over `hub.db`, and start the server again.
