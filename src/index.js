@@ -7,6 +7,9 @@ import { ownerRoute } from './owner.js';
 
 const MAX_REQUEST_BYTES = 256 * 1024;
 const PAGE = 50;
+// Version history is kept, so this bounds what one agent can store in documents.
+const DOC_QUOTA = 100 * 1024 * 1024;
+const AUDIT_DAYS = 90;
 const PATH = /^(\/[a-z0-9_-][a-z0-9._-]*)+$/;
 
 // SQL condition: may agent ?1 use mode ?2 on the path in `column`?
@@ -79,6 +82,8 @@ function validate(doc) {
 
 async function write(db, who, path, request) {
   const doc = validate(await readJson(request, MAX_REQUEST_BYTES));
+  const used = await db.prepare('SELECT COALESCE(sum(length(body)), 0) AS bytes FROM versions WHERE author = ?1').bind(who.agent).first();
+  if (used.bytes + doc.body.length > DOC_QUOTA) throw new HttpError(507, 'document storage quota reached; tell the owner');
   const values = [path, doc.title, doc.summary, JSON.stringify(doc.tags), doc.body, who.agent, who.holder];
   const now = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
   const statement = doc.base_version === 0
@@ -165,6 +170,10 @@ export default {
       await env.DB.prepare('INSERT INTO audit (agent_id, level, action, path, status, holder) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
         .bind(entry.agent, level, `${request.method} ${url.pathname.split('/').slice(0, 3).join('/')}`, entry.path, response.status, entry.holder ?? null)
         .run();
+      // Anyone can add rows with bad tokens, so old ones are dropped now and then.
+      if (Math.random() < 0.01) {
+        await env.DB.prepare(`DELETE FROM audit WHERE julianday(at) < julianday('now') - ${AUDIT_DAYS}`).run();
+      }
     }
     return response;
   },

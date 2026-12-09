@@ -67,7 +67,9 @@ async function askHidden(question) {
 }
 
 if (command === 'setup-code') {
-  const code = randomBytes(18).toString('base64url');
+  // A code that starts with '-' would be read as an option by the command line client.
+  let code;
+  do code = randomBytes(18).toString('base64url'); while (code.startsWith('-'));
   const hash = createHash('sha256').update(code).digest('hex');
   const expires = new Date(Date.now() + 30 * 60000).toISOString();
   await run(`DELETE FROM setup_codes; INSERT INTO setup_codes VALUES ('${hash}', '${expires}')`);
