@@ -249,6 +249,8 @@ test('the owner can open an agent and see its scape', async () => {
   assert.equal((await get('/owner/agent?id=nobody')).status, 404);
   const list = await (await get('/owner/agents')).json();
   assert.equal(list.items.find((a) => a.id === 'alice').documents, 2);
+  // Alice's live tokens are reported with their earliest expiry, so the portal can warn before they lapse.
+  assert.match(list.items.find((a) => a.id === 'alice').token_expires, /^\d{4}-\d\d-\d\dT/);
 });
 
 test('seats are numbered, replaced independently, and can be limited to documents', async () => {

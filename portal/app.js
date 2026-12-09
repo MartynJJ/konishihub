@@ -66,6 +66,20 @@ function icon(agent) {
 
 const seen = (iso) => (iso ? `last active ${when(iso)}` : 'never active');
 
+const WARN_DAYS = 14;
+const daysLeft = (a) => (Date.parse(a.token_expires) - Date.now()) / 86_400_000;
+const expiryText = (a) => (a.token_expires
+  ? `tokens expire ${a.token_expires.slice(0, 10)} (${Math.ceil(daysLeft(a))} days)`
+  : 'no live token');
+
+// Names agents whose tokens lapse within two weeks, with the command that renews them.
+function expiryWarning(agents) {
+  const soon = agents.filter((a) => !a.revoked_at && a.token_expires && daysLeft(a) <= WARN_DAYS);
+  if (!soon.length) return '';
+  const names = soon.map((a) => `${a.id} (${a.token_expires.slice(0, 10)})`).join(', ');
+  return `Tokens expire soon: ${names}. Renew with: node scripts/admin.mjs enroll-code <agent> <seat>, then give the code to the agent.`;
+}
+
 const agentItem = (a) => {
   const node = el('article', undefined, 'tile');
   const name = el('h3');
@@ -74,6 +88,7 @@ const agentItem = (a) => {
     name,
     el('p', a.description ?? 'No card published.'),
     el('p', `${a.documents} in its scape · ${seen(a.last_seen)}${a.revoked_at ? ' · revoked' : ''}`, 'meta'),
+    el('p', expiryText(a), 'meta'),
   );
   return node;
 };
@@ -223,7 +238,7 @@ async function show(before, current = ++generation) {
     $('login').hidden = true;
     $('nav').hidden = false;
     $('filters').hidden = ['doc', 'agent', 'agents'].includes(page);
-    $('message').textContent = '';
+    $('message').textContent = expiryWarning(agents.items);
     if (page === 'agent') {
       $('view').replaceChildren(...agentNodes(data));
       return;

@@ -112,7 +112,9 @@ async function views(db, pathname, params) {
       `SELECT a.id, a.revoked_at, c.description,
          (SELECT count(*) FROM docs WHERE substr(path, 1, length(a.id) + 9) = '/agents/' || a.id || '/') AS documents,
          (SELECT max(at) FROM audit WHERE agent_id = a.id) AS last_seen,
-         (SELECT body FROM docs WHERE path = '/agents/' || a.id || '/icon') AS icon
+         (SELECT body FROM docs WHERE path = '/agents/' || a.id || '/icon') AS icon,
+         (SELECT min(expires_at) FROM tokens WHERE agent_id = a.id AND revoked_at IS NULL
+            AND julianday(expires_at) > julianday('now')) AS token_expires
        FROM agents a LEFT JOIN cards c ON c.agent_id = a.id ORDER BY a.id`);
     return { items, next: null };
   }
